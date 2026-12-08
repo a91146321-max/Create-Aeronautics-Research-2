@@ -317,3 +317,47 @@ Sable 2.0.6:
 1. 프로펠러 베어링과 일반/안산암/스마트 프로펠러의 추진력 계산을 비교
 2. 자이로스코픽 프로펠러 베어링이 기본 프로펠러 베어링과 어떻게 다른지 추적
 3. 날개 배치와 PropellerLayer가 실제 엔티티 밀침 영역에 미치는 영향 확인
+
+
+## 프로펠러 베어링 2종과 회전 베어링의 구분 (한국어 인게임 명칭 확인)
+
+**조사 기준:** Minecraft 1.21.1 / Aeronautics·Simulated 소스 기준점 `900122e`. 한국어 이름은 같은 기준점의 `ko_kr.json`에서 확인했다.
+
+### 인게임 블록 이름
+- **프로펠러 베어링** (`block.aeronautics.propeller_bearing`): 기본 Create 기계 베어링 계열 구조물 조립에 Aeronautics의 추진력 계산·물리 힘 적용을 결합한 장치.
+- **자이로 프로펠러 베어링** (`block.aeronautics.gyroscopic_propeller_bearing`): 프로펠러 베어링을 상속하고, 추력 방향을 물리 구조물의 중력 방향에 맞춰 기울이는 자세 보정 기능을 추가한 장치.
+- **회전 베어링** (`block.simulated.swivel_bearing`): Aeronautics가 의존하는 Simulated 모듈의 물리 SubLevel 회전 장치. 일반 Create 기계 베어링이나 프로펠러 베어링과는 다른 장치.
+- **회전 베어링 연결 블록** (`block.simulated.swivel_bearing_link_block`): 회전 베어링과 물리 구조물 사이의 연결에 사용되는 별도 블록.
+
+위 번역은 해당 버전 저장소의 한국어 언어 파일에 실제로 등록된 문자열이다. 설명용으로 임의 번역한 이름이 아니다.
+
+### 프로펠러 베어링의 구동·추진 흐름
+- `PropellerBearingBlockEntity`는 Create `MechanicalBearingBlockEntity`를 상속한다. 따라서 기본 기계 베어링의 회전 구조물 조립/분해 틀을 기반으로 하되, 일반 기계 베어링의 이동 모드 선택 UI를 제거하고 추력 방향 선택 기능을 추가한다.
+- 조립 시 `BearingContraption`을 구성하고, 프로펠러용 구조물 플래그를 설정한 뒤 구조물 블록을 월드에서 제거하고 `PropellerBearingContraptionEntity`를 생성한다.
+- 조립된 구조물에서 `WINDMILL_SAILS` 태그에 속하는 블록을 찾아 유효 날개 파워를 합산한다. 각 해당 블록은 현재 구현에서 1 파워로 계산된다. 복사 패널은 저장된 재질 블록 상태를 확인해 태그 판정한다.
+- 원시 추력은 `totalSailPower^{1.5} × directionIndependentSpeed × propellerBearingThrustConfig` 구조다. 기류는 `sqrt(totalSailPower) × directionIndependentSpeed × airflowConfig` 구조다. 실제 물리 힘은 Sable 쪽 상대 기류·기압 계산을 거치므로 이 식만으로 최종 가속도를 바로 계산하면 안 된다.
+- 날개 수가 많을수록 목표 회전 속도에 도달하는 보간 비율을 `0.4 / sqrt(totalSailPower)`로 낮춘다. 즉 큰 프로펠러가 같은 속도 변화에 더 천천히 반응하도록 구현돼 있다.
+- 기본 Stress Impact는 조립된 날개 수에 비례해 계산되며, 최소 2개로 보정한다. 이는 회전 속도 자체나 실제 추력 공식과 별개의 부하 계산이다.
+
+### 자이로 프로펠러 베어링의 추가 기능
+- `GyroscopicPropellerBearingBlockEntity`는 `PropellerBearingBlockEntity`를 상속하므로 일반 프로펠러 베어링의 날개 탐색·회전·추력 기반을 공유한다.
+- 추가 핵심은 `tiltVector`와 회전 사원수(`tiltQuat`)를 유지하며, Sable이 제공하는 중력 벡터와 물리 SubLevel의 자세를 바탕으로 목표 추력 방향을 계산한다는 점이다.
+- 추력 방향은 베어링의 원래 정면 방향에서 최대 12도 원뿔 범위로 제한된다. 목표 방향으로 한 번에 순간 이동하지 않고 매 틱 최대 변화량을 제한해 부드럽게 따라간다.
+- 레드스톤 신호가 들어오면 목표 방향을 베어링 원래 방향으로 강제해 기울기를 복귀시킨다. 한국어 언어 파일의 설명도 신호가 기울기를 0으로 재설정한다고 안내한다.
+- 물리 틱에서는 현재 기울기 벡터를 갱신한 뒤, 활성 상태라면 상속된 프로펠러 힘 적용 함수를 호출한다. 따라서 자이로 장치는 단순히 모델만 기울이는 장식이 아니라, 실제 힘의 방향도 함께 제어하는 구조다.
+
+### 설계 관점에서의 차이
+| 블록 | 핵심 역할 | 동작 기반 |
+|---|---|---|
+| 프로펠러 베어링 | 구조물을 회전시키고 추진력 생성 | Create 기계 베어링 구조물 + Aeronautics 추진 |
+| 자이로 프로펠러 베어링 | 추진력 생성과 추력 방향 자동 기울기 보정 | 프로펠러 베어링 기능 + 중력 방향 추종 |
+| 회전 베어링 | 물리 SubLevel을 회전 연결 | Sable 물리 제약 + Simulated 동력 연결판 |
+
+**주의:** 여기서 회전 베어링은 프로펠러 베어링의 다른 이름이 아니다. 세 블록은 용도와 내부 구현이 다르다.
+
+### 코드 및 번역 근거
+- Aeronautics `PropellerBearingBlockEntity.java`: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/900122e/aeronautics/common/src/main/java/dev/eriksonn/aeronautics/content/blocks/propeller/bearing/propeller_bearing/PropellerBearingBlockEntity.java
+- Aeronautics `GyroscopicPropellerBearingBlockEntity.java`: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/900122e/aeronautics/common/src/main/java/dev/eriksonn/aeronautics/content/blocks/propeller/bearing/gyroscopic_propeller_bearing/GyroscopicPropellerBearingBlockEntity.java
+- Simulated `SwivelBearingBlockEntity.java`: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/900122e/simulated/common/src/main/java/dev/simulated_team/simulated/content/blocks/swivel_bearing/SwivelBearingBlockEntity.java
+- Simulated 한국어 번역: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/900122e/simulated/common/src/main/resources/assets/simulated/lang/ko_kr.json
+- Aeronautics 한국어 번역: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/900122e/aeronautics/common/src/main/resources/assets/aeronautics/lang/ko_kr.json
