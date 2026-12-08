@@ -21,3 +21,164 @@
 2. 추진력 계산 코드 및 적용 위치 추적
 3. 돛의 수량·면적·방향·배치가 추진력에 미치는 영향
 4. 프로펠러 및 기타 추진 장치의 동작 조건
+
+
+---
+
+## 2026-12-08 조사: 프로펠러 베어링의 날개 계산과 추력 공식
+
+**대상 소스:** Aeronautics/Simulated 프로젝트 커밋 `1080f2a98658bd4444586c5b8fd2d7776eadb4ab`.
+- Minecraft 1.21.1
+- Aeronautics 1.3.3
+- Create 6.0.10-280
+- 해당 프로젝트의 Gradle 의존성은 Sable 2.0.4-37. 사용자 환경의 Sable 2.0.6과는 차이가 있으므로 Sable 물리 적용부는 버전 차이를 유의한다. 이번 추력 공식 자체는 Aeronautics 소스에서 확인했다.
+
+### 1. 유효 날개 블록 판정
+
+파일: `PropellerBearingBlockEntity.java`
+
+`getSailPower(StructureBlockInfo info)`는 조립된 구조물의 각 블록을 검사한다.
+1. 블록이 Copycat Panel이면 NBT의 Material 블록 상태를 읽어 실제 재료 블록으로 취급한다.
+2. 해당 블록 상태가 Create의 `WINDMILL_SAILS` 블록 태그에 포함되면 날개 계수 1을 반환한다.
+3. 그 외에는 0을 반환한다.
+
+따라서 이 계산은 날개 면적이나 방향별 가중치를 계산하지 않고, 유효한 블록 하나당 1을 더하는 방식이다.
+
+프로젝트의 `SimBlocks.java`에서 Aeronautics/Simulated의 색상별 대칭 날개 블록을 Create `WINDMILL_SAILS` 태그에 등록한다. 따라서 프로펠러 베어링의 날개 계산에는 다음이 포함된다.
+- Create 일반 돛
+- Simulated의 대칭 날개
+
+한국어 번역 리소스 `simulated/lang/ko_kr.json`에서 대칭 날개 블록은 예를 들어 `하얀색 대칭 날개`, `빨간색 대칭 날개`로 표기된다. Aeronautics 번역의 고글 항목 `aeronautics.propeller.sails`는 `날개`다.
+
+**주의:** 대칭 날개가 Create 풍차에서 만드는 회전 효과와, 프로펠러 베어링에서 날개 계수로 쓰이는 것은 서로 다른 계산 경로다. 대칭 날개는 Create 풍차 동작에서 일반 돛과 다른 Drag 특성을 가질 수 있지만, 프로펠러 베어링의 `getSailPower`에서는 WINDMILL_SAILS 태그에 속한다는 이유로 일반 돛과 똑같이 1을 더한다.
+
+### 2. 날개 수와 원시 추력
+
+`findSails()`는 조립된 Contraption의 모든 블록을 순회하며 `getSailPower`를 합산해 `totalSailPower`를 만든다.
+
+현재 구현의 기본 유효 날개 블록은 각각 1이므로, 별도 데이터팩 태그 변경이 없다면 `totalSailPower = N`이다.
+
+`getThrust()`:
+```java
+return Math.pow(this.totalSailPower, 1.5f)
+    * this.getDirectionIndependentSpeed()
+    * getConfigThrust();
+```
+
+즉,
+
+`rawThrust = N^1.5 × directionIndependentSpeed × propellerBearingThrustConfig`
+
+기본 서버 설정 `propellerBearingThrust` 값은 0.2다. 설정에서 바꾸면 결과도 비례해 바뀐다.
+
+날개 수만 비교하고 회전 속도와 설정이 같다면:
+- 2개 → 계수 약 2.828
+- 4개 → 계수 8
+- 6개 → 계수 약 14.697
+- 8개 → 계수 약 22.627
+- 10개 → 계수 약 31.623
+- 12개 → 계수 약 41.569
+
+따라서 날개 수 2배일 때 원시 추력은 `2^1.5 ≈ 2.828`배다. 이는 회전 속도·기압·상대 공기 흐름이 동일하다는 조건의 계산식 결과이며, 실제 선박 가속도가 반드시 같은 비율로 증가한다는 뜻은 아니다.
+
+### 3. 회전 속도 및 방향 요소
+
+`getDirectionIndependentSpeed()`는 다음 요소를 곱한다.
+- 프로펠러 베어링 블록의 바라보는 축 방향 부호
+- `getClampedRotationRate()`
+- `10/3`
+- 추력 방향 설정의 부호 (설정값 1이면 반전)
+
+따라서 날개 수가 같아도 회전 속도, 블록 방향, 추력 방향 설정이 다르면 원시 추력의 부호와 크기가 달라진다.
+
+회전 속도는 Create 동력망에서 가져온 속도를 각속도로 변환한 목표값에 점진적으로 접근한다. `updateRotationSpeed()`의 보간 계수는 날개가 있을 때 `0.4 / sqrt(totalSailPower)`다. 날개 수가 많을수록 매 틱의 속도 변화율이 작아져 목표 회전 속도에 더 천천히 접근한다. 이는 최종 목표 RPM 자체를 낮추는 공식이라기보다는 회전 속도 변화의 응답을 느리게 하는 코드다.
+
+### 4. 기압과 선박의 상대 속도를 반영한 실제 적용 추력
+
+Sable API `BlockEntityPropeller.getScaledThrust()`:
+```java
+return -this.getThrust()
+    * this.getAirflowScaling()
+    * this.getCurrentAirPressure();
+```
+
+즉 원시 추력에 다음 두 요소가 추가된다.
+
+**기압**
+- 프로펠러 위치의 현재 공기 압력을 반영한다.
+- 기압이 낮아지면 적용 추력도 줄어든다.
+
+**Airflow scaling**
+- 프로펠러가 속한 SubLevel의 속도를 구한다.
+- 그 속도를 추력 방향에 투영해 현재 공기가 이미 움직이는 정도를 계산한다.
+- `clamp((airflow + velocity.dot(thrustDirection)) / airflow, 0, 1)`로 0~1 범위에 제한한다.
+- 기류 절댓값이 0.001 이하인 예외에서는 1.0을 반환한다.
+
+따라서 배가 프로펠러가 공기를 밀어내는 방향으로 이미 빠르게 이동하고 있으면 상대 공기 흐름이 줄어 추력이 약해질 수 있다. 반대로 반대 방향으로 이동하는 경우에는 상대 기류 조건이 유리해질 수 있으나, 최종 배율은 0~1로 제한된다.
+
+Sable의 `BlockEntitySubLevelPropellerActor.applyForces`는 블록의 바라보는 방향 벡터에 `getScaledThrust() × timeStep`을 곱하고, 이를 `ForceGroups.PROPULSION` 힘 그룹에 힘 적용점과 함께 기록한다. 즉 단순 시각 효과가 아니라 물리 구조물에 실제 힘을 적용하는 경로다.
+
+### 5. 기류와 추력은 서로 다른 날개 수 공식
+
+프로펠러 베어링의 `getAirflow()`:
+```java
+return Math.sqrt(this.totalSailPower)
+    * this.getDirectionIndependentSpeed()
+    * getConfigAirflowMult();
+```
+
+따라서:
+- 추력의 날개 계수: `N^1.5`
+- 기류의 날개 계수: `sqrt(N)`
+
+기본 `propellerBearingAirflowMult` 설정값은 0.05다.
+
+기류는 프로펠러 앞뒤의 엔티티 밀침, 공기 입자 범위/속도 계산 등에 사용된다. 물리 구조물에 가해지는 추진력은 별도로 `getScaledThrust()`와 Sable 힘 적용 경로를 거친다. 둘을 같은 값으로 취급하면 안 된다.
+
+### 6. 날개 수와 스트레스 부하
+
+`calculateStressApplied()`는 조립된 BearingContraption의 `sailBlocks`를 읽고, 최소 2로 보정한 뒤 다음을 계산한다.
+
+`stress = max(sailBlocks, 2) × BlockStressValues.getImpact(stressConfigKey)`
+
+따라서 날개 수가 증가하면 프로펠러 베어링의 스트레스 부하도 기본적으로 선형 증가한다. 날개 수가 많아져 원시 추력 공식상 이득이 커져도, 동력망의 Stress Capacity를 넘으면 실제 회전 속도가 떨어질 수 있다. 그러면 실제 추력 증가율은 `N^1.5`보다 작아질 수 있다.
+
+### 7. 현재까지의 실용 결론
+
+- 프로펠러 베어링의 날개 수는 유효한 날개 태그 블록 수로 계산한다. 면적 자체를 별도 계산하지 않는다.
+- 일반 돛과 대칭 날개는 프로펠러 베어링 날개 계수에서 각각 1로 취급된다.
+- 같은 RPM/기압/상대 공기 흐름이라면 날개 수 2배는 원시 추력 약 2.828배다.
+- 날개 수가 많으면 회전 속도 변화 응답이 느려진다.
+- 날개 수에 따라 스트레스 부하도 선형으로 증가하므로, 동력망이 충분한 Stress Capacity를 제공하는지 함께 고려해야 한다.
+- 기압과 구조물의 이동 속도에 따른 상대 공기 흐름이 실제 적용 추력을 줄일 수 있다.
+- 날개 위치/배치는 총 날개 계수 자체를 바꾸지 않지만, `findSails()`가 생성하는 PropellerLayer의 오프셋·내부/외부 반경에 영향을 준다. 이는 엔티티 밀침 및 기류 효과의 공간 범위와 관련된다.
+
+### 8. 확인하지 않은 사항
+
+- 실제 게임에서 동일 RPM으로 날개 수만 바꾼 추력 수치 비교
+- 스트레스 과부하로 RPM이 떨어질 때 날개 수별 실제 추력 비교
+- 날개 배치가 같더라도 구조물의 크기/레이어 모양에 따라 물리 추력에 추가적인 차이가 있는지
+- 사용자의 Sable 2.0.6 환경에서 프로젝트가 빌드 시점 의존성 Sable 2.0.4-37과 달라지는 동작이 있는지
+
+### 코드 근거
+
+Aeronautics 1.3.3 / Create 6.0.10:
+- https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/1080f2a98658bd4444586c5b8fd2d7776eadb4ab/aeronautics/common/src/main/java/dev/eriksonn/aeronautics/content/blocks/propeller/bearing/propeller_bearing/PropellerBearingBlockEntity.java
+- https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/1080f2a98658bd4444586c5b8fd2d7776eadb4ab/aeronautics/common/src/main/java/dev/eriksonn/aeronautics/mixin/propeller_bearing/BearingContraptionMixin.java
+- https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/1080f2a98658bd4444586c5b8fd2d7776eadb4ab/aeronautics/common/src/main/java/dev/eriksonn/aeronautics/content/blocks/propeller/behaviour/PropellerActorBehaviour.java
+- https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/1080f2a98658bd4444586c5b8fd2d7776eadb4ab/aeronautics/common/src/main/java/dev/eriksonn/aeronautics/config/server/AeroPhysics.java
+- https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/1080f2a98658bd4444586c5b8fd2d7776eadb4ab/simulated/common/src/main/java/dev/simulated_team/simulated/index/SimBlocks.java
+- https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/1080f2a98658bd4444586c5b8fd2d7776eadb4ab/simulated/common/src/generated/resources/data/create/tags/block/windmill_sails.json
+- https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/1080f2a98658bd4444586c5b8fd2d7776eadb4ab/aeronautics/common/src/main/resources/assets/aeronautics/lang/ko_kr.json
+- https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/1080f2a98658bd4444586c5b8fd2d7776eadb4ab/simulated/common/src/main/resources/assets/simulated/lang/ko_kr.json
+
+Sable API:
+- https://github.com/ryanhcode/sable/blob/mc1.21.1-2.0.6-neoforge/common/src/main/java/dev/ryanhcode/sable/api/block/propeller/BlockEntityPropeller.java
+- https://github.com/ryanhcode/sable/blob/mc1.21.1-2.0.6-neoforge/common/src/main/java/dev/ryanhcode/sable/api/block/propeller/BlockEntitySubLevelPropellerActor.java
+
+### 다음 조사
+
+1. 프로펠러 베어링의 회전 속도 변화, 스트레스 과부하, 실제 힘의 관계를 Create 동력망 코드와 연결해 추적
+2. 일반 돛과 대칭 날개의 Ponder 차이를 프로펠러 베어링 계산과 구분해 검증
+3. 날개 배치/레이어가 실제 추력에는 영향을 주지 않고 엔티티 밀침 범위에만 영향을 주는지 확인
+4. 소형 프로펠러(목재/안산암/스마트)와 프로펠러 베어링의 추력 공식을 비교
