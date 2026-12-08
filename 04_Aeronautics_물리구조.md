@@ -106,3 +106,18 @@ Create Contraption과 Aeronautics의 Physics Assembler 구조물은 목적과 �
 - Simulated `SwivelBearingBlockEntity.java`: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/900122e/simulated/common/src/main/java/dev/simulated_team/simulated/content/blocks/swivel_bearing/SwivelBearingBlockEntity.java
 - Simulated `SwivelBearingPlateBlockEntity.java`: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/900122e/simulated/common/src/main/java/dev/simulated_team/simulated/content/blocks/swivel_bearing/link_block/SwivelBearingPlateBlockEntity.java
 - Sable 2.0.6 `ServerLevelPlot.java`: https://github.com/ryanhcode/sable/blob/mc1.21.1-2.0.6-neoforge/common/src/main/java/dev/ryanhcode/sable/sublevel/plot/ServerLevelPlot.java
+
+
+## 회전 베어링 명칭과 프로펠러 베어링의 구분
+
+해당 버전의 한국어 언어 파일에서 다음 인게임 이름을 확인했다.
+- **회전 베어링**: Simulated 모듈의 `block.simulated.swivel_bearing`. Sable 물리 SubLevel을 회전 연결하는 장치.
+- **회전 베어링 연결 블록**: `block.simulated.swivel_bearing_link_block`. 회전 베어링과 SubLevel 경계 사이의 연결판.
+- **프로펠러 베어링**: Aeronautics 모듈의 `block.aeronautics.propeller_bearing`. Create 기계 베어링 기반의 추진 장치.
+- **자이로 프로펠러 베어링**: Aeronautics 모듈의 `block.aeronautics.gyroscopic_propeller_bearing`. 프로펠러 추진에 중력 방향 기반 추력 기울기 보정을 추가한 장치.
+
+따라서 회전 베어링과 프로펠러 베어링은 서로 다른 블록이다. 앞서 조사한 회전 베어링의 SubLevel 연결판 동력 브리지 구현을 프로펠러 베어링의 추진력 계산과 혼동하지 않는다.
+
+번역 확인 출처:
+- https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/900122e/simulated/common/src/main/resources/assets/simulated/lang/ko_kr.json
+- https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/900122e/aeronautics/common/src/main/resources/assets/aeronautics/lang/ko_kr.json
