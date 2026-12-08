@@ -221,3 +221,81 @@ Simulated/Aeronautics:
 2. Redstone Link 주파수 두 슬롯의 순서가 네트워크 키에서 구분되는지 확인
 3. 링크 갱신 호출이 여러 수신기에 신호를 전달하는 실제 연쇄 조건 추적
 4. Create 기본 링크와 Modulating/Directional 수신기의 조합별 거리·각도 경계값 정리
+
+
+---
+
+## 2026-12-08 추가 검증: 서로 다른 Sable 물리 구조물 사이의 레드스톤 링크
+
+**기준 버전:** Sable `mc1.21.1-2.0.6-neoforge` 브랜치의 실제 소스. Create는 Minecraft 1.21.1 / 6.0.10 기준. 아래는 코드 경로 분석이며, 게임 내 실험으로 재현한 결과는 아닙니다.
+
+### 결론
+
+**서로 다른 물리 구조물(SubLevel)에 있는 레드스톤 링크끼리도 통신하도록 Sable 2.0.6에 호환 처리가 구현되어 있습니다.** 따라서 앞서 남겨 둔 “서로 다른 물리 엔티티 간 링크 통신 여부”는 코드 기준으로는 가능하다는 결론으로 갱신합니다.
+
+단, 구조물이 이동하는 동안 통신 범위가 계속 재계산되는지는 별개의 문제이며, Sable 코드에 명시적인 TODO가 남아 있어 완전한 실시간 동작은 미확정입니다.
+
+### 근거 1: 모든 SubLevel은 부모 Level을 공유
+
+파일: `common/src/main/java/dev/ryanhcode/sable/sublevel/SubLevel.java`
+
+- SubLevel은 생성 시 부모 `Level` 객체를 필드 `level`에 저장합니다.
+- `getLevel()`은 그 부모 Level을 그대로 반환합니다.
+- 따라서 같은 차원/월드에 속한 서로 다른 SubLevel은 별도의 Minecraft Level 인스턴스가 아니라 동일한 부모 Level 객체를 공유합니다.
+- 각 물리 구조물의 블록은 별도 plot에 저장되지만, SubLevel의 논리적인 월드 컨테이너는 부모 Level입니다.
+
+### 근거 2: Create 네트워크는 부모 Level 기준으로 공유
+
+Create 6.0.10의 `RedstoneLinkNetworkHandler`는 `LevelAccessor` 객체별 네트워크 맵을 보유합니다. Aeronautics 수신기 코드가 `networksIn(this.level)`를 호출할 때, SubLevel 소속 블록 엔티티의 level은 위에서 확인한 부모 Level입니다.
+
+따라서 같은 부모 Level에 있는 서로 다른 SubLevel의 링크는 동일한 Create 레드스톤 링크 네트워크 맵과 주파수 집합을 조회합니다. 이전에 “LevelAccessor별 맵이므로 SubLevel마다 네트워크가 나뉠 수 있다”고 남긴 우려는 Sable의 실제 Level 구조를 고려하면 해당되지 않습니다.
+
+### 근거 3: Sable이 Create의 링크 거리 판정을 직접 교체
+
+파일: `neoforge/src/main/java/dev/ryanhcode/sable/neoforge/mixin/compatibility/create/redstone_links/RedstoneLinkNetworkHandlerMixin.java`
+
+- Mixin은 Create `RedstoneLinkNetworkHandler.updateNetworkOf` 내부의 `withinRange(from, to)` 호출을 가로챕니다.
+- 송신기와 수신기의 블록 좌표 중심을 구합니다.
+- 각 위치가 SubLevel 안에 있으면 해당 SubLevel의 `logicalPose()`로 월드 좌표에 투영합니다.
+- 투영된 두 월드 좌표 사이의 제곱 거리를 계산하고 `distanceSquared < linkRange * linkRange`로 판정합니다.
+- 즉 서로 다른 물리 구조물에 있는 링크라도 실제 월드 위치 사이의 거리가 설정 범위 이내라면 범위 안으로 취급됩니다.
+- 이 처리는 단순한 위치 표시나 렌더링이 아니라 Create 네트워크의 실제 링크 범위 판정 경로를 대체합니다.
+
+Mixin 주석에 다음 TODO가 있습니다: `Handle movement when signals are active`. 따라서 링크가 활성화된 상태에서 구조물이 움직일 때 범위 판정/신호가 매 틱 자동으로 갱신된다고 단정할 수 없습니다. 네트워크 갱신을 유발하는 이벤트가 발생할 때는 새 논리 위치를 사용하겠지만, 움직임 자체가 갱신을 계속 발생시키는지는 별도 확인이 필요합니다.
+
+### 근거 4: 방향성 수신기의 좌표 처리
+
+Simulated의 `AbstractLinkedReceiverBlockEntity.updateSignal()`도 송신기와 수신기 각각의 SubLevel을 조회하고 논리 자세로 월드 좌표를 변환합니다. 이어 수신기 로컬 방향 기준으로 상대 위치를 변환하여 방향 판정에 사용합니다.
+
+이는 Sable의 링크 범위 Mixin과 서로 보완되는 처리입니다.
+- Create 네트워크 측: 두 링크의 실제 월드 위치로 거리 범위를 판정
+- Aeronautics 방향성 수신기 측: 실제 월드 상대 위치를 수신기 로컬 방향으로 바꾸어 방향/각도 판정
+
+### 실용적 결론과 주의
+
+- 서로 다른 물리 구조물에 링크 송신기와 수신기를 나눠 설치하는 설계는 코드상 지원됩니다.
+- 같은 차원/부모 Level 안에서 주파수가 일치해야 하며, 실제 월드 위치 사이 거리가 설정된 링크 범위 안이어야 합니다.
+- 방향성 수신기는 여기에 추가로 정면 방향/각도 조건을 적용합니다.
+- 구조물이 움직이는 중 신호 범위가 실시간으로 재평가되는지는 미확정입니다. Sable Mixin의 TODO 때문에 정지 상태에서의 링크 성립과 이동 중의 지속 갱신을 구분해야 합니다.
+- 서로 다른 차원/부모 Level 사이의 통신은 이 코드로 지원된다고 볼 근거가 없습니다.
+
+### 코드 근거
+
+Sable 2.0.6:
+- https://github.com/ryanhcode/sable/blob/mc1.21.1-2.0.6-neoforge/neoforge/src/main/java/dev/ryanhcode/sable/neoforge/mixin/compatibility/create/redstone_links/RedstoneLinkNetworkHandlerMixin.java
+- https://github.com/ryanhcode/sable/blob/mc1.21.1-2.0.6-neoforge/common/src/main/java/dev/ryanhcode/sable/sublevel/SubLevel.java
+- https://github.com/ryanhcode/sable/blob/mc1.21.1-2.0.6-neoforge/common/src/main/java/dev/ryanhcode/sable/ActiveSableCompanion.java
+- https://github.com/ryanhcode/sable/blob/mc1.21.1-2.0.6-neoforge/common/src/main/java/dev/ryanhcode/sable/api/sublevel/SubLevelContainer.java
+
+Create 6.0.10:
+- https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/redstone/link/RedstoneLinkNetworkHandler.java
+
+Simulated/Aeronautics:
+- https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/main/simulated/common/src/main/java/dev/simulated_team/simulated/content/blocks/redstone/AbstractLinkedReceiverBlockEntity.java
+
+### 남은 실험/조사
+
+1. 정지한 서로 다른 SubLevel 두 곳에 같은 주파수의 송신기/수신기를 설치해 실제 신호 전달 확인
+2. 구조물 하나를 이동시키며 신호가 거리 범위에 맞춰 끊기고 복구되는지 확인
+3. 송신기/수신기 중 어느 한쪽만 이동할 때, 또는 양쪽이 함께 이동할 때 갱신 차이 확인
+4. 링크가 활성화된 채 구조물이 이동한 후 다른 네트워크 이벤트(송신 강도 변화, 링크 추가/제거)가 발생하면 새 위치 기준으로 복구되는지 확인
