@@ -121,3 +121,34 @@ Create Contraption과 Aeronautics의 Physics Assembler 구조물은 목적과 �
 번역 확인 출처:
 - https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/900122e/simulated/common/src/main/resources/assets/simulated/lang/ko_kr.json
 - https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/900122e/aeronautics/common/src/main/resources/assets/aeronautics/lang/ko_kr.json
+
+
+## 2026-12-08 추가 조사: 물리 구조물 내부의 Create 회전 동력 지원 범위
+
+### 확인한 구현 구조
+Simulated 1.3.3은 Create의 `RotationPropagator`, `KineticBlockEntity`, `GeneratingKineticBlockEntity`, `KineticNetwork` 일부 동작을 Mixin으로 확장한다.
+- 물리 SubLevel 내부의 실제 KineticBlockEntity를 회전 동력망에 참여시키는 경로가 있다.
+- 특정 블록이 `ExtraKinetics`를 구현하면 부모 블록의 보조 KineticBlockEntity를 별도 동력 노드처럼 탐색할 수 있다.
+- 보조 BE의 Level/BlockState/제거/무효화/NBT 저장·로드가 부모 BE 수명주기와 연결된다.
+- Stress와 Capacity 계산에서도 보조 BE가 조회되도록 별도 처리가 있다.
+
+### 자동 테스트 코드로 확인되는 두 사례
+`ExtraKineticsTest.java`에 명시된 테스트 정의는 다음 두 기능군을 다룬다.
+1. **아날로그 전달 장치**: 상태 0~15 변화에 따른 회전 속도와 내부 보조 동력 BE의 속도를 각각 검사한다.
+2. **회전 베어링**: 부모 베어링 BE와 내부 톱니바퀴 BE의 속도(테스트 기대값 각각 64 및 -32), SubLevel 내부 중심 KineticBlockEntity의 속도 절댓값 64, SubLevel 생성 개수 1을 검사한다.
+
+이는 단순히 블록 모델이나 등록 코드만 있는 것보다 강한 근거다. 다만 저장소에서 테스트 코드의 존재를 확인한 것이며, 이 세션에서 테스트 실행/통과 로그를 얻지는 않았다.
+
+### 버전 주의
+확인한 Simulated 커밋 `1080f2a98658bd4444586c5b8fd2d7776eadb4ab`의 빌드 설정은 Minecraft 1.21.1 / Simulated 1.3.3 / Create 6.0.10-280 / Sable 2.0.4-37이다. 사용자가 실제 환경으로 알려준 Sable 2.0.6과 다르므로, GameTest 정의를 Sable 2.0.6에서 통과한 결과라고 표현하지 않는다. Sable 2.0.6 호환성은 별도 확인 대상이다.
+
+### 결론과 범위 제한
+- **코드에서 확인:** 물리 SubLevel 내 Create KineticBlockEntity 처리 경로와 보조 동력 BE 통합이 구현돼 있다.
+- **GameTest 소스에서 확인:** 아날로그 전달 장치 및 회전 베어링 내부/외부 동력 속도를 검사하는 자동 테스트가 작성돼 있다.
+- **아직 미확인:** 기본 Create의 모든 발전기, 축, 기어, 부하 장치가 물리 구조물 안에서 모두 정상 작동하는지; Sable 2.0.6에서 위 테스트가 실제 통과하는지; 서로 다른 물리 SubLevel 사이에 임의의 동력망이 공유되는지.
+- 회전 베어링과 연결 블록처럼 명시적 경계 연결 코드를 가진 장치의 사례를, 모든 물리 구조물 사이의 보편적인 동력 연결 규칙으로 일반화하지 않는다.
+
+### 관련 소스
+- Simulated GameTest: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/1080f2a98658bd4444586c5b8fd2d7776eadb4ab/simulated/neoforge/src/main/java/dev/simulated_team/simulated/gametest/ExtraKineticsTest.java
+- Simulated ExtraKinetics: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/1080f2a98658bd4444586c5b8fd2d7776eadb4ab/simulated/common/src/main/java/dev/simulated_team/simulated/util/extra_kinetics/ExtraKinetics.java
+- Simulated 빌드 버전: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/1080f2a98658bd4444586c5b8fd2d7776eadb4ab/gradle.properties
