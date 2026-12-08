@@ -63,3 +63,46 @@ Create Contraption과 Aeronautics의 Physics Assembler 구조물은 목적과 �
 - Create 공식 위키, Moving Contraptions: https://github.com/Creators-of-Create/Create/wiki/Moving-Contraptions
 - Create France, Physics Assembler (Create 6.0.10 / Aeronautics 1.3.3 가이드): https://www.create-france.com/en/wiki/physics-assembler
 
+
+
+## Aeronautics 물리 SubLevel과 Create 회전 동력망의 연결 구조
+
+**조사 기준:** Minecraft 1.21.1 / Create 6.0.10 / Create: Aeronautics·Simulated 1.3.3 소스 기준점 `900122e` / Sable 2.0.6 NeoForge. Simulated 저장소의 해당 커밋과 Sable 2.0.6 브랜치 소스를 확인했다. 이 절은 코드에 구현된 경로를 설명하며, 별도 게임 내 실험 결과로 오인하지 않는다.
+
+### 1. Create 일반 Contraption과 Aeronautics SubLevel은 실행 모델이 다르다
+- Create 일반 Contraption은 블록 상태와 BlockEntity NBT를 구조물 데이터로 캡처하고, 원래 월드 위치의 BlockEntity를 제거한 뒤 Contraption 엔티티로 이동시킨다. 이동 중 동작은 Actor/MovementBehaviour 등의 별도 경로가 담당한다.
+- Sable SubLevel은 별도의 plot chunk를 준비하고 BlockEntity NBT를 실제 BlockEntity 인스턴스로 로드한다. Sable 2.0.6의 `ServerLevelPlot`은 `registerAllBlockEntitiesAfterLevelLoad()`와 `level.startTickingChunk(chunk)`를 호출한다. 따라서 SubLevel 안의 BE는 단순한 Contraption 렌더 데이터가 아니라 실제 틱 청크에 등록되는 구조다.
+- 이 차이 때문에 Create의 일반 Contraption에 대한 결론을 Aeronautics 물리 SubLevel에 그대로 적용하면 안 된다. Aeronautics에서는 SubLevel 내부의 Create KineticBlockEntity가 존재하고 틱하는 경로가 마련돼 있다.
+
+### 2. SubLevel 내부 Create 동력망 처리
+- Simulated 1.3.3은 Create의 `RotationPropagator`를 Mixin으로 확장한다. `getPotentialNeighbourLocations` 결과에 특수 `ExtraBlockPos` 위치를 추가하고, 해당 위치의 `ExtraKinetics`가 제공하는 내부 KineticBlockEntity를 실제 이웃처럼 조회한다.
+- 이 Mixin은 특수 내부 기어의 회전축 및 작은/큰 기어 판정도 별도로 제공한다. 즉 기본 Create의 인접 블록 탐색만으로는 표현할 수 없는 가상/보조 동력 연결을 Aeronautics 쪽에서 확장한다.
+- `KineticBlockEntityMixin`은 ExtraKinetics가 보유한 내부 KineticBlockEntity에 Level, BlockState, invalidate/remove 및 NBT 저장/로드를 전달한다. 내부 동력 BE가 부모 BE와 함께 수명주기를 갖도록 처리한다.
+- `KineticNetworkMixin`은 Stress Capacity와 Stress 계산 시 ExtraBlockPos에 해당하는 ExtraKinetics 내부 BE를 조회하도록 보정한다. 따라서 이 시스템은 속도 전달뿐 아니라 동력망의 용량/부하 계산에도 연결 지점을 제공한다.
+
+### 3. Swivel Bearing Link Plate는 물리 구조물 경계의 명시적 동력 연결 사례
+- `SwivelBearingBlockEntity`는 Create `KineticBlockEntity`를 상속하고 별도의 내부 `SwivelBearingCogwheelBlockEntity`를 ExtraKinetics로 보유한다.
+- 조립 시 Sable SubLevel을 만들거나 기존 조립 결과를 사용하고, SubLevel 내부에 Swivel Bearing Link Plate를 배치/연결한다. 베어링 BE는 링크 플레이트의 위치를 저장한다.
+- 바깥쪽 Swivel Bearing BE의 `addPropagationLocations`는 플레이트 위치를 동력 탐색 위치에 추가한다. `isCustomConnection`과 `propagateRotationTo`는 상대 블록이 해당 Link Plate일 때 사용자 정의 연결과 속도 전달 계수 1을 허용한다.
+- SubLevel 안의 `SwivelBearingPlateBlockEntity`는 반대로 부모 베어링 위치를 이웃 탐색에 추가하고, 대상이 부모 BE일 때 사용자 정의 연결 및 전달 계수 1을 허용한다.
+- 이 코드는 특정 Swivel Bearing ↔ Link Plate ↔ 부모/부착 SubLevel 경계에서 Create 회전 동력을 이어 주도록 만든 명시적 브리지다. 물리 구조물 아무 곳이나 서로 닿으면 동력이 자동으로 통하는 일반 규칙은 아니다.
+
+### 4. 여기서 결론 내릴 수 있는 것과 없는 것
+**코드로 확인된 사실**
+- Aeronautics/Sable SubLevel은 BlockEntity를 실제 틱 청크에 등록한다.
+- Simulated는 Create RotationPropagator 및 KineticNetwork의 일부 조회를 Mixin으로 확장한다.
+- Swivel Bearing와 Link Plate에는 물리 구조물 경계를 가로지르는 사용자 정의 회전 동력 연결 경로가 있다.
+
+**아직 일반화할 수 없는 사항**
+- 임의의 두 물리 SubLevel 사이에 동력이 자동 공유되는지 여부.
+- Swivel Bearing 이외의 모든 Create KineticBlockEntity 조합이 물리 구조물 경계를 넘어 연결되는지 여부.
+- 두 물리 구조물 사이의 동력 연결이 구조물의 이동/회전 중 매 틱 안정적으로 갱신되는지 여부.
+- Sable 2.0.6에서 이 모든 경로가 실제 게임 상황에서 문제없이 작동하는지 여부. 코드 근거와 별개로 게임 내 검증이 필요하다.
+
+### 관련 소스
+- Simulated `RotationPropagatorMixin.java`: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/900122e/simulated/common/src/main/java/dev/simulated_team/simulated/mixin/extra_kinetics/RotationPropagatorMixin.java
+- Simulated `KineticBlockEntityMixin.java`: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/900122e/simulated/common/src/main/java/dev/simulated_team/simulated/mixin/extra_kinetics/KineticBlockEntityMixin.java
+- Simulated `KineticNetworkMixin.java`: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/900122e/simulated/common/src/main/java/dev/simulated_team/simulated/mixin/extra_kinetics/KineticNetworkMixin.java
+- Simulated `SwivelBearingBlockEntity.java`: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/900122e/simulated/common/src/main/java/dev/simulated_team/simulated/content/blocks/swivel_bearing/SwivelBearingBlockEntity.java
+- Simulated `SwivelBearingPlateBlockEntity.java`: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/900122e/simulated/common/src/main/java/dev/simulated_team/simulated/content/blocks/swivel_bearing/link_block/SwivelBearingPlateBlockEntity.java
+- Sable 2.0.6 `ServerLevelPlot.java`: https://github.com/ryanhcode/sable/blob/mc1.21.1-2.0.6-neoforge/common/src/main/java/dev/ryanhcode/sable/sublevel/plot/ServerLevelPlot.java
