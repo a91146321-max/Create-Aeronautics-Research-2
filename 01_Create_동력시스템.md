@@ -87,3 +87,62 @@ Create 공식 저장소의 `mc1.21.1-6.0.10` 태그 소스를 기준으로 `Rota
 - `ContraptionWorld.java`: https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/contraptions/ContraptionWorld.java
 - `KineticBlockEntity.java`: https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/kinetics/base/KineticBlockEntity.java
 - `RotationPropagator.java`: https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/kinetics/RotationPropagator.java
+
+
+## 2026-12-08 추가 조사: Simulated의 ExtraKinetics와 내부 회전 동력 BE
+
+### 조사 기준 및 버전 주의
+- Simulated-Project 소스 커밋: `1080f2a98658bd4444586c5b8fd2d7776eadb4ab`.
+- 해당 커밋의 `gradle.properties`: Minecraft 1.21.1, Simulated 1.3.3, Create 6.0.10-280, Sable 2.0.4-37.
+- 사용자의 실제 설치 환경에서 Sable 2.0.6을 사용한다고 알려져 있으나, 이 GameTest가 선언된 소스 빌드 의존성은 Sable 2.0.4-37이다. 따라서 이 테스트 정의를 Sable 2.0.6에서 실행한 결과로 표현하지 않는다.
+
+### 1. ExtraKinetics는 하나의 블록 안에 보조 회전 동력 BE를 둔다
+Simulated의 `ExtraKinetics` 인터페이스는 부모 BlockEntity가 별도의 `KineticBlockEntity`를 보유할 수 있게 한다.
+- `getExtraKinetics()`: 내부/보조 KineticBlockEntity를 반환.
+- `shouldConnectExtraKinetics()`: 부모 BE와 내부 BE가 서로 연결되어야 하는지 여부를 지정. 양쪽에서 대칭적으로 취급된다고 주석에 명시.
+- `ExtraKineticsBlock`: 내부 회전 장치의 `IRotate` 구성을 제공.
+- `ExtraKineticsBlockEntity`: 내부 BE가 부모 BE를 역참조할 수 있게 한다.
+
+즉 외부 블록 하나에 동력 기능을 여러 개 붙일 때, 기본 Create가 블록 하나에 하나의 BE/회전 인터페이스만 전제로 탐색하는 부분을 보조 BE로 확장하는 설계다.
+
+### 2. Create 회전 이웃 탐색을 확장하는 방식
+`RotationPropagatorMixin`은 다음을 수행한다.
+- 기본 잠재 이웃 위치 중 블록이 `ExtraKineticsBlock`인 위치에 `ExtraBlockPos` 표식을 추가한다.
+- 해당 표식 위치에서 부모 BE가 `ExtraKinetics`이면 실제 조회 결과를 내부 BE로 치환한다.
+- 내부 BE의 `IRotate` 구성을 사용해 축 방향과 작은/큰 기어 판정을 보정한다.
+- 연결 가능한 경우 부모 BE와 내부 BE를 연결 이웃 목록에 포함한다. 다만 실제 연결 여부는 `shouldConnectExtraKinetics()` 값과 블록별 구현에 달려 있다.
+
+따라서 모든 블록에 보조 동력 BE가 자동으로 생기는 것이 아니다. 이 인터페이스를 구현한 특정 블록에만 적용된다.
+
+### 3. 내부 BE의 생명주기와 저장
+`KineticBlockEntityMixin`은 부모 BE의 Level 및 BlockState가 바뀔 때 내부 BE에도 반영하고, invalidate/remove 때 내부 BE도 함께 무효화/제거한다. 부모 BE의 NBT 저장·로드 과정에 내부 BE의 별도 데이터도 포함한다. 또한 Create의 source 검증 및 `setSource` 경로에서 표식 위치를 내부 BE로 해석하도록 보정한다.
+
+이 코드는 내부 BE를 단순히 시각 효과용 데이터로 두는 것이 아니라 Create 동력망이 조회하고 관리할 수 있는 KineticBlockEntity로 다루기 위한 통합이다.
+
+### 4. Stress/Capacity 계산에도 내부 BE 조회가 반영됨
+`KineticNetworkMixin`은 `calculateCapacity`와 `calculateStress`에서 `ExtraBlockPos`가 가리키는 ExtraKinetics 부모 블록을 조회하면, 부모의 내부 BE를 반환하도록 바꾼다. 따라서 내부 BE가 동력원 또는 부하로 네트워크에 참여할 때 용량/부하 계산이 내부 BE의 값을 읽을 수 있도록 연결되어 있다.
+
+### 5. 코드에 포함된 자동 GameTest 정의
+`ExtraKineticsTest.java`에는 다음 테스트가 선언되어 있다.
+- `analogTransmission`: 아날로그 전달 장치의 0~15 상태를 순회하며 일반 동력 출력 속도가 기대값과 일치하는지 검사.
+- `analogTransmissionReverse`: 부모/내부 보조 동력 BE 각각의 속도가 기대값과 일치하는지 검사.
+- `swivelBearing`: 회전 베어링 구성에서 부모 BE 속도 64, 내부 보조 BE 속도 -32를 검사하고, 이후 SubLevel이 정확히 하나 생성되었는지 및 SubLevel 중심의 KineticBlockEntity 속도 절댓값이 64인지 검사.
+
+중요한 검증 구분:
+- 위 내용은 저장소에 존재하는 **GameTest 코드의 테스트 조건과 기대값**을 확인한 것이다.
+- 이 세션에서 Minecraft GameTest 런처를 실행해 테스트 통과 로그를 얻은 것은 아니다.
+- 따라서 “개발자가 해당 경로를 자동 테스트 대상으로 작성했다”는 근거이지, 사용자의 Sable 2.0.6 설치 환경에서 통과를 직접 확인했다는 뜻은 아니다.
+
+### 현재 결론
+- Simulated 1.3.3은 Create 회전 동력망을 SubLevel 및 특정 블록의 보조 KineticBlockEntity에 맞게 확장한다.
+- 회전 베어링은 부모 BE와 내부 보조 BE를 가지며, 코드상 두 BE의 속도가 별도로 검사되는 GameTest가 작성되어 있다.
+- 아날로그 전달 장치 역시 일반 출력과 보조 BE 양쪽을 검사하는 GameTest가 작성되어 있다.
+- 이 사실만으로 기본 Create의 모든 발전기·축·기어·소비 장치가 물리 구조물 내부에서 전부 정상 작동한다고 일반화할 수는 없다. 장치별 구현 및 테스트를 따로 확인해야 한다.
+
+### 관련 소스
+- `ExtraKinetics.java`: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/1080f2a98658bd4444586c5b8fd2d7776eadb4ab/simulated/common/src/main/java/dev/simulated_team/simulated/util/extra_kinetics/ExtraKinetics.java
+- `RotationPropagatorMixin.java`: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/1080f2a98658bd4444586c5b8fd2d7776eadb4ab/simulated/common/src/main/java/dev/simulated_team/simulated/mixin/extra_kinetics/RotationPropagatorMixin.java
+- `KineticBlockEntityMixin.java`: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/1080f2a98658bd4444586c5b8fd2d7776eadb4ab/simulated/common/src/main/java/dev/simulated_team/simulated/mixin/extra_kinetics/KineticBlockEntityMixin.java
+- `KineticNetworkMixin.java`: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/1080f2a98658bd4444586c5b8fd2d7776eadb4ab/simulated/common/src/main/java/dev/simulated_team/simulated/mixin/extra_kinetics/KineticNetworkMixin.java
+- `ExtraKineticsTest.java`: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/1080f2a98658bd4444586c5b8fd2d7776eadb4ab/simulated/neoforge/src/main/java/dev/simulated_team/simulated/gametest/ExtraKineticsTest.java
+- `gradle.properties`: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/1080f2a98658bd4444586c5b8fd2d7776eadb4ab/gradle.properties
