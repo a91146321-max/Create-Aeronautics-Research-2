@@ -64,3 +64,26 @@ Create 공식 저장소의 `mc1.21.1-6.0.10` 태그 소스를 기준으로 `Rota
 - https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/content/kinetics/TorquePropagator.java
 - https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/content/kinetics/base/KineticBlockEntity.java
 - https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/api/stress/BlockStressValues.java
+
+
+## Create 6.0.10 일반 Contraption 내부와 회전 동력망의 구분
+
+**조사 기준:** Minecraft 1.21.1 / Create 6.0.10, 소스 커밋 `ac0c444d9828da3453ae8cc65338e8de063286fb`.
+
+- 일반 Create Contraption은 `Contraption.blocks`에 로컬 좌표별 `StructureBlockInfo`를 보관한다. 조립 때 원래 월드 위치의 BlockEntity를 제거하고 블록을 공기로 바꾼다. 각 구조물 블록의 NBT는 구조물 데이터에 보존된다.
+- `ContraptionWorld`는 Contraption 블록 맵을 조회해 `getBlockState`를 제공하는 래퍼다. 구조물에 포함된 블록 상태를 제공하지만, 이것을 실제 월드에 배치된 모든 BlockEntity가 평상시처럼 존재하고 틱하는 별도 Level로 간주하면 안 된다.
+- 일반 회전 동력망은 `KineticBlockEntity.attachKinetics()` → `RotationPropagator.handleAdded(level, pos, this)`를 통해 Level과 BlockPos 주변의 실제 KineticBlockEntity를 탐색한다. 동력 전파는 인접 BE, 축/기어 연결, 사용자 정의 연결 조건을 기준으로 이뤄진다.
+- 따라서 일반 Contraption 안에 캡처된 기어·축의 외형이 있다고 해서 그 기어들이 원래 월드의 KineticBlockEntity처럼 자동으로 하나의 동력망을 구성한다고 결론 내릴 수 없다. 이동 중 특수 기능은 `MovementBehaviour`, 특수 BlockEntity 변환/이동 처리 등 별도 구현을 확인해야 한다.
+- 반대로 구조물이 분해되어 블록과 BlockEntity가 월드에 복원되면, 복원된 BE의 `initialize`/틱/동력 재부착 경로가 다시 작동할 수 있다. 구체적 재연결 시점은 장치별 구현과 월드 갱신 순서에 달려 있다.
+
+### 실용적 구분
+- **회전 구조물의 기계적 움직임:** Contraption 엔티티가 회전 각도/위치를 갱신한다.
+- **구조물에 실린 Actor의 작동:** AbstractContraptionEntity가 MovementBehaviour 콜백을 호출한다.
+- **Create 회전 동력 전달:** 실제 KineticBlockEntity들이 RotationPropagator를 통해 네트워크를 구성한다.
+이 세 가지는 서로 다른 기능 층이며 하나가 작동한다고 나머지 둘도 작동한다고 가정하지 않는다.
+
+### 관련 소스
+- `Contraption.java`: https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/contraptions/Contraption.java
+- `ContraptionWorld.java`: https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/contraptions/ContraptionWorld.java
+- `KineticBlockEntity.java`: https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/kinetics/base/KineticBlockEntity.java
+- `RotationPropagator.java`: https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/kinetics/RotationPropagator.java
