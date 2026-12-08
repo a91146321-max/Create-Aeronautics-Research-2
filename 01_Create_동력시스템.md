@@ -19,3 +19,48 @@
 
 ## 주의
 기어 배율 등 숫자 규칙은 정확한 배치와 구현 조건을 확인하기 전 최종 사실로 사용하지 않습니다.
+
+
+## 2026-12-08 심화 조사: 회전 속도 전달과 Stress 네트워크의 실제 분리
+
+### 조사 기준
+Create 공식 저장소의 `mc1.21.1-6.0.10` 태그 소스를 기준으로 `RotationPropagator`, `KineticBlockEntity`, `KineticNetwork`, `TorquePropagator`, `api.stress.BlockStressValues`를 대조했다.
+
+### 1. 회전 속도 전달과 Stress 계산은 별개의 처리다
+- `RotationPropagator`는 인접한 `KineticBlockEntity`를 탐색하고, 연결 조건 및 연결 종류에 따른 속도 배율을 계산한다.
+- `getRotationSpeedModifier`는 축 연결, 체인 구동, 큰 톱니바퀴끼리의 맞물림, 큰 톱니바퀴-작은 톱니바퀴, 작은 톱니바퀴끼리의 연결 등을 판정한다.
+- `getConveyedSpeed`는 전달 배율을 원본의 이론 속도(`getTheoreticalSpeed()`)에 곱해 전달 속도를 계산한다. 회전 속도 전달은 네트워크의 총 Stress를 단순 분배하는 방식이 아니다.
+- `TorquePropagator`는 회전 배율을 계산하는 클래스가 아니다. 월드(LevelAccessor)별 `KineticNetwork` 맵을 보관하고, KineticBlockEntity가 가진 네트워크 ID에 해당하는 네트워크 객체를 찾아 주는 역할이 핵심이다.
+
+### 2. Stress와 Capacity의 속도 의존 계산
+- `KineticBlockEntity.calculateStressApplied()`는 블록의 기본 Stress Impact 값을 읽는다. `calculateAddedStressCapacity()`는 블록의 기본 Stress Capacity 값을 읽는다.
+- `KineticNetwork.getActualStressOf(be)`는 등록된 기본 Stress Impact에 `abs(be.getTheoreticalSpeed())`를 곱한다.
+- `KineticNetwork.getActualCapacityOf(be)`는 등록된 기본 Stress Capacity에 `abs(be.getGeneratedSpeed())`를 곱한다.
+- 따라서 네트워크의 총 Stress는 구성 장치별 기본 부하 × 해당 장치의 이론 RPM 절댓값을 합산하고, 총 Capacity는 동력원별 기본 용량 × 생성 RPM 절댓값을 합산한다. 미로드 상태 구성원의 저장된 합계도 별도 누적값으로 포함된다.
+- `KineticBlockEntity.updateFromNetwork`는 `maxStress < currentStress`이고 Stress Impact 기능이 켜져 있으면 `overStressed=true`로 만든다.
+- `KineticBlockEntity.getSpeed()`는 과부하 상태이면 0을 반환한다. 다만 `getTheoreticalSpeed()`는 저장된 speed 값을 그대로 반환하므로, 내부 계산과 실제 장치 작동 속도 표시를 구분해야 한다.
+
+### 3. 네트워크 합산과 업데이트
+- `KineticNetwork`는 동력원(`sources`)과 부하 구성원(`members`)을 별도 맵으로 관리한다.
+- 구성원이 추가/제거되거나 각 구성원의 Stress/Capacity 값이 바뀌면 네트워크 합계를 갱신하고, 값이 변하면 구성원들에게 결과를 동기화한다.
+- `KineticBlockEntity.tick()`은 서버 측에서 속도 갱신이 필요할 때 `attachKinetics()`를 호출하고, 네트워크가 dirty 상태이면 `updateNetwork()`를 실행한다.
+- `TorquePropagator.networks`의 자료구조는 `Map<LevelAccessor, Map<Long, KineticNetwork>>`다. 즉 네트워크 저장 공간은 LevelAccessor를 키로 분리하고, 각 공간 안에서 네트워크 ID를 사용한다.
+
+### 4. 이번 단계의 핵심 결론
+- 회전 전달망(어떤 장치가 누구에게 몇 RPM을 전달하는가)과 Stress 네트워크(총 부하와 총 용량을 어떻게 합산하는가)는 서로 연결되어 있지만 다른 처리다.
+- Stress는 단순히 장치 개수를 세는 값이 아니다. 장치별 기본 Impact/Capacity에 RPM 절댓값을 곱해 합산한다.
+- 과부하는 네트워크 총 Stress가 총 Capacity보다 클 때 발생하고, 그 네트워크 구성원의 `getSpeed()`는 0이 된다.
+- TorquePropagator가 LevelAccessor별 네트워크 맵을 사용한다는 사실만으로 Aeronautics의 두 물리 엔티티가 반드시 동력을 공유하지 못한다고 단정할 수는 없다. 핵심은 두 구조물이 실제로 동일한 LevelAccessor 인스턴스에서 Create의 회전 이웃 탐색을 수행하는지, SubLevel에서 이웃 조회와 네트워크 생성이 어떻게 연결되는지다. 이 부분은 Sable 2.0.6과 Aeronautics 1.3.3의 실행 경로를 추가 확인해야 한다.
+
+### 미확인 / 후속 조사
+1. Aeronautics 물리 구조물의 SubLevel이 Create KineticBlockEntity에 전달되는 실제 LevelAccessor 인스턴스와 수명 주기.
+2. 서로 다른 SubLevel 간 `RotationPropagator.getConnectedNeighbours`가 이웃 블록을 조회할 수 있는지.
+3. 물리 구조물의 이동/회전 후 KineticBlockEntity의 네트워크가 재구성되는 시점과 `wasMoved` 처리.
+4. 서로 다른 물리 엔티티 간 동력 공유 가능 여부를 소스 호출 경로와 GameTest로 판정.
+
+### 관련 소스
+- https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/content/kinetics/RotationPropagator.java
+- https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/content/kinetics/KineticNetwork.java
+- https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/content/kinetics/TorquePropagator.java
+- https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/content/kinetics/base/KineticBlockEntity.java
+- https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/api/stress/BlockStressValues.java
