@@ -113,3 +113,111 @@
 - https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/main/simulated/common/src/main/java/dev/simulated_team/simulated/content/blocks/redstone/redstone_inductor/RedstoneInductorBlockEntity.java
 - https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/main/simulated/common/src/main/java/dev/simulated_team/simulated/content/blocks/redstone/AbstractLinkedReceiverBlockEntity.java
 - https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/main/simulated/common/src/main/java/dev/simulated_team/simulated/content/blocks/redstone/directional_receiver/DirectionalLinkedReceiverBlockEntity.java
+
+
+---
+
+## 2026-12-08 조사 기록: Create 기본 레드스톤 링크의 송신·주파수·네트워크 계산
+
+**조사 기준:** Create 공식 저장소의 Minecraft 1.21.1 / Create 6.0.10 릴리스 커밋 `ac0c444d9828da3453ae8cc65338e8de063286fb`에서 코드를 확인했습니다. Aeronautics/Simulated 쪽은 기본 브랜치의 현재 소스를 확인했으며, 해당 소스의 Sable 의존성은 사용자의 런타임 2.0.6과 다를 수 있습니다. 아래는 코드 판독 결과이며 실제 게임 실험 결과가 아닙니다.
+
+### 1. 기본 레드스톤 링크 송신 강도
+
+확인 파일: `RedstoneLinkBlock.java`, `RedstoneLinkBlockEntity.java`, `LinkBehaviour.java`
+
+- 송신 모드 링크는 주변 6방향 이웃의 레드스톤 신호를 조사해 가장 강한 값을 선택합니다.
+- 추가로 링크가 붙어 있는 면의 반대 방향을 제외한 방향들에 대해 위쪽 방향 기준 신호도 확인합니다. 따라서 단순히 레드스톤 가루가 직접 닿는 한 방향만 읽는 구조가 아닙니다.
+- 송신 강도는 0~15 정수입니다. 송신기 자체의 POWERED 상태는 신호가 0보다 큰지 여부를 표시할 뿐, 실제 전달 강도는 BlockEntity의 transmittedSignal에 저장됩니다.
+- Factory Panel 지원 신호가 존재하면 일반 주변 입력과 비교해 더 큰 값을 송신합니다. 패널 상태가 아직 로드되지 않아 판정이 null이면 잘못된 0 송신으로 덮어쓰지 않도록 갱신을 보류합니다.
+- 수신 모드 링크는 송신 강도를 네트워크에 제공하지 않습니다. `LinkBehaviour.getTransmittedStrength()`는 TRANSMIT 모드가 아니면 0을 반환합니다.
+- 수신 모드 링크의 레드스톤 출력은 수신 강도이며, 블록의 정면(FACING) 쪽으로 직접 신호를 제공합니다.
+
+### 2. 주파수 키
+
+확인 파일: `LinkBehaviour.java`, `RedstoneLinkNetworkHandler.java`
+
+- 링크의 두 주파수 슬롯은 각각 Frequency 객체로 변환되고, 두 값을 묶은 Couple이 네트워크 키가 됩니다.
+- 빈 슬롯은 EMPTY Frequency입니다. 따라서 두 슬롯이 모두 비어 있는 링크도 같은 빈 주파수 조합을 공유합니다.
+- Frequency.equals/hashCode 구현에서 비교하는 핵심은 아이템 객체의 동일성과 염색 색상 값입니다.
+- 아이템의 다른 데이터 구성요소는 Frequency.equals 비교에 포함되지 않습니다. 따라서 이름표로 바꾼 이름이나 염색 색상 이외의 커스텀 데이터가 주파수를 별도로 나눈다고 단정할 수 없습니다.
+- 슬롯 변경 처리에서는 ItemStack의 아이템 및 구성요소를 비교해 네트워크 재등록 여부를 결정하지만, 최종 Frequency 키의 equals는 아이템과 염색 색상만 비교합니다.
+- 두 슬롯을 묶는 Couple의 내부 동등성 구현은 별도 확인 항목으로 남깁니다. 슬롯 순서가 무시된다고 또는 반드시 구분된다고 아직 단정하지 않습니다.
+
+### 3. 네트워크 관리 및 거리
+
+확인 파일: `RedstoneLinkNetworkHandler.java`, `CLogistics.java`
+
+- 네트워크 연결 맵은 `IdentityHashMap<LevelAccessor, ...>`입니다. 즉 LevelAccessor 객체별로 네트워크 맵을 따로 보관합니다.
+- 각 LevelAccessor 안에서 주파수 키별로 링크 집합을 유지합니다.
+- 링크가 초기화되면 해당 네트워크에 등록되고, 제거/언로드되면 네트워크에서 빠집니다.
+- 링크 신호가 바뀌거나 링크가 추가·제거되면 `updateNetworkOf`가 호출되어 주변 링크의 신호를 다시 계산합니다.
+- 거리 비교는 `from.getLocation().closerThan(to.getLocation(), linkRange)`입니다. 기본 설정값은 256블록이며 설정에서 변경할 수 있습니다.
+- `closerThan`이므로 코드상 설정 거리와 정확히 같은 거리는 범위 안이 아니라 범위 밖입니다.
+- 이 기본 링크 네트워크 코드에는 거리 증가에 따른 연속적인 신호 감쇠 계산이 없습니다. 범위 안이면 송신 강도 값을 유지하고, 범위 밖이면 해당 계산에서 제외합니다.
+
+### 4. 네트워크 갱신 때 수신 강도를 계산하는 방식
+
+`updateNetworkOf(world, actor)` 호출 경로에서 확인:
+1. actor와 같은 주파수 집합을 가져옵니다.
+2. 살아 있지 않은 링크는 집합에서 제거합니다.
+3. actor와 거리 조건을 만족하는 링크들의 transmittedStrength 중 최댓값을 계산합니다.
+4. actor 자신이 수신 모드라면 그 값을 먼저 설정합니다.
+5. 같은 actor의 범위 안에 있는 다른 수신 링크에도 계산된 최댓값을 설정합니다.
+
+중요한 해석:
+- 일반적인 직접 송신/수신 상황에서는 송신 강도가 그대로 전달되며, 거리 감쇠는 없습니다.
+- 계산은 단순히 특정 송신기와 특정 수신기 한 쌍의 거리만 재는 코드가 아니라, 갱신을 촉발한 actor 주변에서 같은 주파수 링크들의 송신 강도 최댓값을 계산해 주변 수신기에 적용하는 방식입니다.
+- 따라서 링크가 추가·제거되거나 송신 강도가 바뀌는 상황에서 어떤 actor가 갱신을 촉발했는지에 따라 주변 링크의 값이 다시 계산됩니다. 이를 지속적으로 작동하는 다단계 중계기라고 표현하는 것은 부정확합니다. 실제 갱신 연쇄 조건은 추가 추적이 필요합니다.
+
+### 5. Aeronautics 방향성 수신기와의 연결
+
+확인 파일: Simulated의 `AbstractLinkedReceiverBlockEntity.java`, `DirectionalLinkedReceiverBlockEntity.java`
+
+- 방향성 수신기는 Create의 Redstone Link 네트워크에서 자신의 주파수 키와 일치하는 링크 집합을 가져옵니다.
+- 그 집합에서 송신 강도가 0보다 큰 링크만 대상으로 삼습니다.
+- 수신기와 송신기 위치를 물리 구조물의 논리 자세로 월드 좌표 변환한 뒤, 수신기 자신의 로컬 방향 기준 상대 위치를 계산합니다.
+- 기본 Create 링크의 거리 범위와 별개로 방향성 수신기 코드도 Create의 linkRange를 검사합니다.
+- 정면 뒤쪽(dot < 0)은 0입니다. 정면 방향에 가까울수록 강하고, 옆 방향으로 갈수록 약해지는 각도 기반 계산을 적용합니다.
+- 여러 송신기 중 최종 수신 강도가 가장 큰 결과를 선택합니다.
+- 이 방향성 수신기 계산에는 거리 증가에 따른 연속 감쇠가 없고, linkRange 초과 시 차단만 있습니다. 따라서 기본 링크의 범위 판정과 방향성 수신기의 각도 판정을 서로 다른 단계로 이해해야 합니다.
+
+### 6. Modulating Linked Receiver의 거리 감쇠 코드
+
+확인 파일: `ModulatingLinkedReceiverBlockEntity.java`
+
+- 기본 설정값은 minRange 8, maxRange 64입니다.
+- 송신기와의 거리가 maxRange보다 크면 0을 반환합니다.
+- minRange와 maxRange가 같으면 범위 내에서 송신 강도를 그대로 반환합니다.
+- 두 값이 다르면 `clamp((distance - maxRange) / (minRange - maxRange), 0, 1)`을 송신 강도에 곱하고 올림합니다.
+- 따라서 기본 설정 기준 8블록 이내에서는 최대 강도, 8~64블록 사이에서는 거리에 따라 감소, 64블록 초과에서는 0입니다.
+- 방향성 수신기와 달리 이 장치에는 거리 감쇠가 실제로 구현되어 있습니다.
+- 이 장치는 매 틱 수신 후보를 조사하고, 가장 가까운 송신기까지의 거리를 별도로 기록합니다. 다만 수신 강도는 가장 가까운 송신기의 거리 하나만으로 결정되는 것이 아니라 각 송신기별 계산 결과 중 최댓값을 선택하는 상위 공통 로직의 영향을 받습니다.
+
+### 7. 물리 구조물 사이 통신에 관한 보류 사항
+
+- Create 기본 네트워크 맵은 LevelAccessor 객체를 키로 하는 IdentityHashMap입니다.
+- Aeronautics 공통 수신기 코드는 `networksIn(this.level)`로 현재 BlockEntity가 속한 LevelAccessor의 네트워크만 가져옵니다.
+- 이후 SubLevel의 논리 자세를 이용해 송수신 위치를 변환하는 코드가 존재합니다.
+- 그러나 이 좌표 변환 코드만으로 서로 다른 물리 엔티티/서로 다른 SubLevel의 링크가 같은 네트워크 집합에 들어간다고 결론 내릴 수 없습니다.
+- 실제 Sable 2.0.6에서 서로 다른 SubLevel이 동일한 LevelAccessor를 공유하는지, 혹은 별도 LevelAccessor를 사용하는지 추가 확인해야 합니다. 이 부분은 서로 다른 물리 엔티티 간 링크 통신 가능 여부에 직접 영향을 줍니다.
+- 현재 단계의 결론: 위치 변환은 확인했지만 서로 다른 물리 엔티티 간 통신 여부는 미확정입니다.
+
+### 코드 근거
+
+Create 6.0.10:
+- https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/redstone/link/RedstoneLinkBlock.java
+- https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/redstone/link/RedstoneLinkBlockEntity.java
+- https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/redstone/link/LinkBehaviour.java
+- https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/redstone/link/RedstoneLinkNetworkHandler.java
+- https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/infrastructure/config/CLogistics.java
+
+Simulated/Aeronautics:
+- https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/main/simulated/common/src/main/java/dev/simulated_team/simulated/content/blocks/redstone/AbstractLinkedReceiverBlockEntity.java
+- https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/main/simulated/common/src/main/java/dev/simulated_team/simulated/content/blocks/redstone/directional_receiver/DirectionalLinkedReceiverBlockEntity.java
+- https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/main/simulated/common/src/main/java/dev/simulated_team/simulated/content/blocks/redstone/modulating_receiver/ModulatingLinkedReceiverBlockEntity.java
+
+### 다음 검증 항목
+1. Sable 2.0.6에서 서로 다른 SubLevel의 LevelAccessor/네트워크 맵 분리 여부 확인
+2. Redstone Link 주파수 두 슬롯의 순서가 네트워크 키에서 구분되는지 확인
+3. 링크 갱신 호출이 여러 수신기에 신호를 전달하는 실제 연쇄 조건 추적
+4. Create 기본 링크와 Modulating/Directional 수신기의 조합별 거리·각도 경계값 정리
