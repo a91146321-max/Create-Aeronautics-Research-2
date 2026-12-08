@@ -51,3 +51,30 @@
 - Aeronautics 물리 구조물 내부의 기계 피스톤 작동과 SubLevel 틱 경로
 - 외부↔내부 물리 구조물 경계에서의 피스톤 이동 가능성
 - Sable 2.0.6 소스와 2.0.7/main 차이 확인
+
+
+## 2026-12-08 추가 조사: Sable 2.0.6 SubLevel 안의 Create 피스톤
+
+### 버전 고정
+- Sable NeoForge 2.0.6 / Minecraft 1.21.1의 정확한 소스 태그 `mc1.21.1-2.0.6-neoforge`를 확인했다. 이후 main 브랜치(2.0.7) 코드와 혼동하지 않는다.
+- Aeronautics 통합 저장소의 현재 `gradle.properties`에는 `sable_version=2.0.4-37`가 적혀 있지만, 사용자 런타임 버전인 Sable 2.0.6의 공식 태그 소스도 별도로 확인했다. Aeronautics의 선언된 Sable 버전 범위는 `[2.0.0,3.0.0)`이다.
+
+### SubLevel 내부 동작에 관한 코드 근거
+1. Create 6.0.10의 `MechanicalPistonBlockEntity.assemble()`은 피스톤 구조물을 조립한 뒤 `ControlledContraptionEntity.create(getLevel(), this, contraption)`로 이동 구조물 엔티티를 생성한다.
+2. Sable 2.0.6의 `AbstractContraptionEntityMixin`은 Create의 `AbstractContraptionEntity`에 적용되고, 해당 엔티티가 처음 tick될 때 SubLevel에 포함되어 있으면 물성 계산 후 `ServerSubLevel.getPlot().addContraption(this)` 및 `SubLevelPhysicsSystem`의 물리 파이프라인에 등록한다. 이 믹스인은 `KinematicContraption`도 구현한다.
+3. 따라서 Create 기계 피스톤이 만든 `ControlledContraptionEntity`는 SubLevel 안에서도 Sable의 하위 운동 구조물로 등록되도록 설계되어 있다.
+4. Sable 2.0.6의 `ServerLevelPlot`은 저장된 plot chunk를 복원할 때 블록 엔티티를 로드하고 `chunk.registerAllBlockEntitiesAfterLevelLoad()`, `level.startTickingChunk(chunk)`를 호출한다. 또한 Simulated의 `ExtraKineticsTest.swivelBearing`은 SubLevel 내부 Create `KineticBlockEntity`가 속도 64로 작동하는지 검사한다.
+5. 위 근거를 종합하면 **같은 SubLevel 안에 있는 Create 기계 피스톤은 작동하고, 그 피스톤이 만든 이동 구조물도 Sable 물리 시스템에 편입되는 구조**라고 볼 수 있다. 단, 기계 피스톤 자체를 SubLevel 안에서 움직여 보는 전용 GameTest는 찾지 못했으므로, 직접 게임 재현이 완료된 사실로 표시하지 않는다.
+
+### SubLevel 경계를 넘는 피스톤 이동
+- Sable 2.0.6의 `SubLevel`은 독립된 chunk grid/plot을 가지며 별도의 위치·회전(Pose)을 적용받는다. 실제 선박 블록은 시각적 위치에 그대로 놓인 일반 월드 블록이 아니라 SubLevel의 plot에 저장된다.
+- Sable 2.0.6의 `BlockGetterMixin`이 덮어쓰는 것은 `clip(ClipContext)`, 즉 블록 raycast다. raycast의 시작·끝을 SubLevel 안팎으로 변환하지만, 일반적인 `Level.getBlockState(BlockPos)` 호출을 시각적 SubLevel 좌표에 맞춰 자동 변환하는 코드는 이 경로에서 확인되지 않았다.
+- Create `PistonContraption`은 `Level.getBlockState`를 사용해 정수 블록 좌표에서 이동 대상을 수집한다. 따라서 바깥 월드 피스톤은 선박의 시각적 표면에 있는 블록을 일반적인 인접 블록으로 조회하지 못하고, 안쪽 피스톤도 SubLevel plot 좌표계 밖의 월드 블록을 인접 블록으로 조회하지 못하는 것이 현재 코드 구조에 부합한다.
+
+**경계 이동 잠정 결론:** 동일 SubLevel 내부의 피스톤 작동은 소스 구조상 지원되는 방향이다. 반면 월드↔SubLevel 경계를 가로질러 블록을 밀거나 끌어오는 동작은 현재 확인한 코드 경로에 구현 근거가 없으며, 일반적인 Create 피스톤 방식으로는 작동하지 않을 가능성이 높다. 이는 코드 구조에 근거한 판단이며, 경계 양쪽에 피스톤을 배치한 실제 게임 테스트로 최종 확인한 결과는 아니다.
+
+### 관련 소스
+- Create 6.0.10 `MechanicalPistonBlockEntity.java`: https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/content/contraptions/piston/MechanicalPistonBlockEntity.java
+- Sable 2.0.6 `AbstractContraptionEntityMixin.java`: https://github.com/ryanhcode/sable/blob/mc1.21.1-2.0.6-neoforge/neoforge/src/main/java/dev/ryanhcode/sable/neoforge/mixin/compatibility/create/contraptions/AbstractContraptionEntityMixin.java
+- Sable 2.0.6 `BlockGetterMixin.java`: https://github.com/ryanhcode/sable/blob/mc1.21.1-2.0.6-neoforge/common/src/main/java/dev/ryanhcode/sable/mixin/clip_overwrite/BlockGetterMixin.java
+- Simulated `ExtraKineticsTest.java`: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/main/simulated/neoforge/src/main/java/dev/simulated_team/simulated/gametest/ExtraKineticsTest.java
