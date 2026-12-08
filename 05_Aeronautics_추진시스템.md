@@ -182,3 +182,138 @@ Sable API:
 2. 일반 돛과 대칭 날개의 Ponder 차이를 프로펠러 베어링 계산과 구분해 검증
 3. 날개 배치/레이어가 실제 추력에는 영향을 주지 않고 엔티티 밀침 범위에만 영향을 주는지 확인
 4. 소형 프로펠러(목재/안산암/스마트)와 프로펠러 베어링의 추력 공식을 비교
+
+
+---
+
+## 2026-12-08 후속 조사: 프로펠러 베어링 RPM, 스트레스 과부하, 실제 물리 추력
+
+**대상:** Aeronautics 1.3.3 / Create 6.0.10 소스 커밋 `1080f2a98658bd4444586c5b8fd2d7776eadb4ab`; Sable `mc1.21.1-2.0.6-neoforge`.
+이번에는 Sable API를 사용자의 실제 버전 2.0.6 브랜치에서 별도로 확인했다. 다만 Aeronautics 프로젝트 빌드 의존성은 Sable 2.0.4-37이므로, 2.0.6에서 API/물리 동작이 완전히 동일하다는 게임 실험 결과는 아니다.
+
+### 1. 프로펠러 베어링 자체의 Stress Impact
+
+Aeronautics `AeroBlocks.java`에서 프로펠러 베어링은 `AeroStress.setImpact(2.0)`으로 등록된다. 즉 Create 기준 기본 Stress Impact는 1 RPM당 2이다.
+
+Aeronautics `PropellerBearingBlockEntity.calculateStressApplied()`:
+- 작동 중이 아니거나 분해 감속 중이면 Stress Impact를 0으로 반환
+- 작동 중이면 조립된 `BearingContraption.getSailBlocks()`로 돛 블록 수를 구함
+- 돛 수를 최소 2로 보정
+- `sails × BlockStressValues.getImpact(block)` 반환
+
+따라서 돛이 2개 이상이고 모두 정상 집계된 경우:
+`baseStressImpact = 2 × sailCount`
+
+Create `KineticNetwork.getActualStressOf(be)`는 이 기본 Impact에 `abs(be.getTheoreticalSpeed())`를 곱한다.
+
+`actualStress = 2 × sailCount × abs(RPM)`
+
+예시(프로펠러 베어링 하나의 부하만 계산, 다른 부하 장치 제외):
+- 돛 4개, 32 RPM → 256 Stress
+- 돛 8개, 32 RPM → 512 Stress
+- 돛 16개, 32 RPM → 1024 Stress
+
+따라서 돛 수가 두 배면 동일 RPM에서 프로펠러 베어링이 요구하는 Stress도 두 배다. 앞서 확인한 원시 추력의 (N^{1.5}) 증가와 비교하면, 날개 수를 계속 늘릴수록 추력 이득은 커지지만 동력망의 부하도 함께 증가한다.
+
+### 2. Stress Capacity와 과부하 판정
+
+Create `KineticNetwork`:
+- 네트워크 Capacity는 각 동력원의 기본 Stress Capacity × `abs(generatedSpeed)`를 합산한다.
+- 네트워크 Stress는 각 구성원의 기본 Stress Impact × `abs(theoreticalSpeed)`를 합산한다.
+- 현재 Capacity가 현재 Stress보다 작고 Stress Impact 기능이 켜져 있으면 `overStressed=true`가 된다.
+
+Create `KineticBlockEntity.getSpeed()`는 과부하 상태에서 0을 반환한다. 하지만 `getTheoreticalSpeed()`는 저장된 이론 속도를 반환한다. 그러므로 과부하 판정 직후에도 이론 RPM 데이터와 장치가 실제로 사용할 수 있는 RPM은 구분해야 한다.
+
+중요한 점: Stress는 돛 개수만으로 결정되지 않는다. 같은 돛 수라도 RPM이 높으면 부하가 커지고, 동력원들의 Capacity가 충분하면 과부하가 발생하지 않을 수 있다.
+
+### 3. 과부하가 프로펠러 회전에 미치는 방식: 즉시 0이 아님
+
+Aeronautics `PropellerBearingBlockEntity.updateRotationSpeed()`:
+1. Create의 `getSpeed()`를 `convertToAngular()`로 변환해 목표 각속도를 구한다.
+2. 과부하로 `getSpeed() == 0`이면 목표 각속도도 0으로 설정한다.
+3. 돛이 있을 때 현재 각속도에서 목표 각속도로 바로 점프하지 않고 다음 보간을 적용한다.
+
+`nextRotation = lerp(0.4 / sqrt(N), currentRotation, targetRotation)`
+
+여기서 `N = totalSailPower`다. 즉 돛 수가 많을수록 매 틱의 보간 계수가 작아지고, 회전 속도가 목표값에 천천히 접근한다.
+
+예를 들어 목표 회전 속도에 도달하는 데 필요한 시간은 단순히 돛 수와 선형 비례하지 않는다. 보간 오차는 매 틱 `(1 - 0.4/sqrt(N))`배로 줄어든다. 따라서 큰 프로펠러는 가속뿐 아니라 목표 속도가 0이 되었을 때의 감속도 더 완만하다.
+
+과부하가 발생하면:
+- Create의 유효 속도 `getSpeed()`는 0
+- 다음 틱부터 프로펠러 목표 각속도도 0
+- 실제 회전 속도는 보간을 거쳐 점진적으로 감소
+- `isActive()`는 회전 속도 절댓값이 0.01보다 크고 Contraption이 존재하면 true
+- 따라서 회전 속도가 임계값 아래로 떨어질 때까지 물리 추력이 점차 줄어들며 계속 적용될 수 있음
+
+즉 **과부하 순간에 물리 추력이 반드시 즉시 0이 되는 구조는 아니다.** 회전 관성 자체를 물리 시뮬레이션하는 것과는 다르며, 코드에서 정한 각속도 보간에 따른 감속이다.
+
+### 4. 실제 물리 구조물에 적용되는 힘
+
+Sable 2.0.6 `BlockEntityPropeller.getScaledThrust()`:
+`scaledThrust = -getThrust() × getAirflowScaling() × getCurrentAirPressure()`
+
+- `getThrust()`: Aeronautics가 계산한 원시 추력
+- `getAirflowScaling()`: 물리 구조물의 현재 속도와 프로펠러 추력 방향을 반영한 0~1 배율(기류 절댓값이 매우 작으면 1)
+- `getCurrentAirPressure()`: 프로펠러 위치를 SubLevel 밖의 월드 위치로 투영해 해당 위치의 공기 압력을 조회
+
+Sable `BlockEntitySubLevelPropellerActor.sable$physicsTick()`은 프로펠러가 `isActive()`일 때만 힘을 계산한다. `applyForces()`는 블록의 방향 벡터에 `scaledThrust × timeStep`을 곱하고, 프로펠러 블록 중심을 힘 적용점으로 지정해 `ForceGroups.PROPULSION`에 point force를 기록한다.
+
+따라서 이 힘은 단순히 배 중심에 적용되는 것이 아니다. 프로펠러가 설치된 블록 위치를 적용점으로 사용하므로 프로펠러 위치/방향이 물리 구조물의 회전 효과에도 영향을 줄 수 있다.
+
+### 5. 상대 기류 보정의 의미
+
+Sable 2.0.6의 `getAirflowScaling()`:
+- SubLevel 속도 벡터를 구함
+- SubLevel의 현재 `logicalPose()`로 프로펠러 방향 벡터를 월드 방향으로 변환
+- 속도 벡터를 추력 방향에 투영
+- `clamp((airflow + velocityDotThrustDirection) / airflow, 0, 1)` 계산
+
+따라서 선박의 속도와 추력 방향의 관계에 따라 실제 적용 추력이 원시 추력보다 작아질 수 있다. 원시 추력 공식만으로 이동 중인 배의 실제 추진력을 단정할 수 없는 이유다. 기압 역시 별도 배율로 적용된다.
+
+### 6. 통합 설계 판단
+
+프로펠러 베어링의 날개 수를 늘리면:
+- 원시 추력은 (N^{1.5})에 비례해 증가
+- 기본 Stress Impact는 (N)에 비례해 증가
+- 회전 속도 변화 응답은 (1/sqrt N) 계수로 느려짐
+- 실제 물리 추력은 상대 기류와 공기 압력에 의해 다시 조정됨
+
+따라서 실용 설계에서는 날개 수만 극대화하기보다, 필요한 추력과 동력원의 Stress Capacity, 운전 RPM, 배의 속도 및 프로펠러 위치를 함께 고려해야 한다.
+
+### 7. 검증 수준과 주의
+
+**코드로 확인**
+- 프로펠러 베어링 Stress Impact 기본값 2.0
+- 돛 수 최소 2 보정 후 Stress Impact 계산
+- Create의 Stress/Capacity가 이론 RPM/생성 RPM 절댓값으로 배율 계산
+- 과부하 시 Create `getSpeed()`가 0 반환
+- Aeronautics가 회전 속도를 보간해 목표 속도에 접근
+- Sable 2.0.6 API가 기압/상대 기류를 반영해 힘을 계산하고, SubLevel에 힘을 적용
+
+**게임 내에서 아직 미검증**
+- 동일 RPM에서 돛 수별 실제 가속도 측정
+- 과부하 진입/해제 시 감속·재가속 시간 측정
+- Sable 2.0.6 런타임에서 Aeronautics 1.3.3의 실제 물리 결과 비교
+- 프로펠러 위치별 힘 적용점에 따른 선박 회전 차이 측정
+
+### 코드 근거
+
+Aeronautics:
+- https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/1080f2a98658bd4444586c5b8fd2d7776eadb4ab/aeronautics/common/src/main/java/dev/eriksonn/aeronautics/content/blocks/propeller/bearing/propeller_bearing/PropellerBearingBlockEntity.java
+- https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/1080f2a98658bd4444586c5b8fd2d7776eadb4ab/aeronautics/common/src/main/java/dev/eriksonn/aeronautics/index/AeroBlocks.java
+- https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/1080f2a98658bd4444586c5b8fd2d7776eadb4ab/aeronautics/common/src/main/java/dev/eriksonn/aeronautics/config/server/AeroPhysics.java
+
+Create:
+- https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/content/kinetics/KineticNetwork.java
+- https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/content/kinetics/base/KineticBlockEntity.java
+- https://github.com/Creators-of-Create/Create/blob/mc1.21.1-6.0.10/src/main/java/com/simibubi/create/api/stress/BlockStressValues.java
+
+Sable 2.0.6:
+- https://github.com/ryanhcode/sable/blob/mc1.21.1-2.0.6-neoforge/common/src/main/java/dev/ryanhcode/sable/api/block/propeller/BlockEntityPropeller.java
+- https://github.com/ryanhcode/sable/blob/mc1.21.1-2.0.6-neoforge/common/src/main/java/dev/ryanhcode/sable/api/block/propeller/BlockEntitySubLevelPropellerActor.java
+
+### 다음 조사
+1. 프로펠러 베어링과 일반/안산암/스마트 프로펠러의 추진력 계산을 비교
+2. 자이로스코픽 프로펠러 베어링이 기본 프로펠러 베어링과 어떻게 다른지 추적
+3. 날개 배치와 PropellerLayer가 실제 엔티티 밀침 영역에 미치는 영향 확인
