@@ -78,3 +78,43 @@
 - Sable 2.0.6 `AbstractContraptionEntityMixin.java`: https://github.com/ryanhcode/sable/blob/mc1.21.1-2.0.6-neoforge/neoforge/src/main/java/dev/ryanhcode/sable/neoforge/mixin/compatibility/create/contraptions/AbstractContraptionEntityMixin.java
 - Sable 2.0.6 `BlockGetterMixin.java`: https://github.com/ryanhcode/sable/blob/mc1.21.1-2.0.6-neoforge/common/src/main/java/dev/ryanhcode/sable/mixin/clip_overwrite/BlockGetterMixin.java
 - Simulated `ExtraKineticsTest.java`: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/main/simulated/neoforge/src/main/java/dev/simulated_team/simulated/gametest/ExtraKineticsTest.java
+
+
+## Create 6.0.10 움직이는 구조물(Contraption)의 내부 구성과 동작
+
+**조사 기준:** Minecraft 1.21.1 / Create 6.0.10, 소스 커밋 `ac0c444d9828da3453ae8cc65338e8de063286fb`. 이 절은 Create 자체의 Contraption 시스템을 설명하며 Aeronautics의 Physics Assembler/물리 구조물과 동일시하지 않는다.
+
+### 1. 구조물은 블록 집합 + 상태 데이터 + 동작 주체로 구성된다
+- `Contraption`은 블록들을 월드 좌표 그대로 보관하는 것이 아니라 기준점(anchor)을 기준으로 한 로컬 좌표의 `StructureBlockInfo` 맵으로 저장한다. 구조물 경계(bounds), 저장소(storage), 다중 블록 구성 정보, 접착제 정보 등도 별도로 관리한다.
+- 조립 중 `moveBlock`은 frontier 큐와 visited 집합을 사용해 이동 대상 블록을 순회한다. 월드 높이/청크 로드 여부, 고정(anchoring) 여부, 이동 필요 여부, 이동 가능 여부를 검사한다.
+- 블록 연결은 단순히 모든 인접 블록을 포함하는 방식이 아니다. 섀시, 벨트, 풍차 베어링, 갠트리, 스티커, 기계 베어링, 도르래, 기계 피스톤 등 장치별 특수 처리가 있고, 일반 인접 블록은 슬라임 계열의 상호 부착, 블록 부착 판정, 슈퍼 접착제, 방향 강제 조건 등을 통해 frontier에 추가된다.
+- 따라서 조립 범위는 '접착된 블록 전부'라는 한 문장으로 설명할 수 없다. 장치별 수집 규칙과 이동 가능 판정이 함께 결정한다.
+
+### 2. 블록과 블록 엔티티 데이터 캡처
+- `capture`는 블록 상태와 BlockEntity NBT를 읽어 `StructureBlockInfo`를 만든다. 일부 블록은 구조물 안에서 적절히 동작하도록 상태를 변환한다(예: 레드스톤 접점, 동력축, 버튼/압력판 등).
+- `addBlock`은 월드 좌표를 anchor 기준 로컬 좌표로 바꿔 저장하고, 경계 상자(bounds), BlockEntity 업데이트 태그, 이동식 저장소, 멀티블록 정보를 구성한다.
+- 이동 중 특별한 동작이 필요한 블록은 별도 Actor 목록에도 등록된다. 즉 모든 블록이 Actor인 것은 아니다.
+
+### 3. MovementBehaviour(Actor)는 구조물에 탑재된 블록의 이동 중 동작 인터페이스
+- `MovementBehaviour.REGISTRY`는 블록별 MovementBehaviour를 등록하는 레지스트리다. 인터페이스 주석은 이를 Contraption에 탑재된 블록의 동작(Actor)이라고 정의한다.
+- 주요 콜백은 `startMoving`, `visitNewPosition`, `tick`, `onSpeedChanged`, `stopMoving`이며, 활성화 여부, 활성 영역 오프셋, 정지(stall) 처리, 아이템 수집/배출, 추가 데이터 저장도 지원한다.
+- `MovementContext`에는 현재 월드/블록 상태/로컬 위치, 월드 내 위치, 이동 벡터와 회전 변환, 비활성·정지·첫 이동 상태, 사용자 데이터, 해당 Contraption 참조가 들어간다. Actor는 이 문맥을 통해 단순히 렌더링되는 블록이 아니라 이동에 반응하는 동작을 구현할 수 있다.
+- Actor 목록은 구조물 NBT에 별도로 저장된다. 각 Actor의 블록 위치, Behaviour가 기록하는 추가 데이터, MovementContext의 이동/상태 데이터가 직렬화된다.
+
+### 4. 실제 Actor 갱신 흐름
+- `AbstractContraptionEntity.tick`은 초기화가 필요하면 `contraptionInitialize`을 실행하고, 탑재 저장소 갱신과 하위 구조물의 `tickContraption`을 호출한다.
+- `tickActors`는 각 Actor의 로컬 블록 위치를 구조물 엔티티의 현재 변환으로 월드 위치에 투영한다. 이전 위치와 비교해 새 블록 위치에 진입했는지 판정하고, 이동 벡터 및 회전 기준 상대 이동을 갱신한다.
+- 새 위치를 방문하면 `visitNewPosition`, 이동량이 바뀌면 `onSpeedChanged`, 활성 상태라면 `tick`을 호출한다. Actor가 정지를 요청하면 구조물의 stalled 상태에 반영된다.
+- 구조물이 멈추거나 제거/분해될 때는 `Contraption.stop` 경로가 Actor의 `stopMoving`을 호출하고 이동 문맥의 위치·속도·회전 값을 초기화한다.
+- 주의: `tickActors`는 AbstractContraptionEntity에 정의된 공통 기능이다. 구체적인 Contraption 엔티티 하위 클래스가 언제 호출하는지까지 확인해야 개별 장치의 실제 틱 주기를 단정할 수 있다.
+
+### 실용적 의미와 한계
+- Create의 Contraption은 이동 블록을 캡처해 엔티티로 이동시키는 기반 위에, 일부 블록에 Actor 동작을 부여해 이동 중 상호작용을 구현한다. 이 구조가 움직이는 기계, 자동 수확/처리 장치, 탑승 장치 등 다양한 응용의 토대다.
+- 그러나 '블록이 구조물에 포함된다', 'BlockEntity 데이터가 캡처된다', 'Actor로 이동 중 동작한다'는 서로 다른 조건이다. 한 조건이 성립한다고 해당 블록의 모든 기능이 이동 중에도 정상 작동한다고 결론 내리면 안 된다.
+- Aeronautics 물리 구조물은 별도의 조립·시뮬레이션 경로를 사용하므로, Create Contraption의 Actor 규칙을 Aeronautics 물리 구조물에 그대로 적용하지 않는다. 두 시스템의 호환성은 별도 호출 경로로 확인해야 한다.
+
+### 관련 소스 (Create 6.0.10 고정 커밋)
+- `Contraption.java`: https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/contraptions/Contraption.java
+- `AbstractContraptionEntity.java`: https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/contraptions/AbstractContraptionEntity.java
+- `MovementBehaviour.java`: https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/api/behaviour/movement/MovementBehaviour.java
+- `MovementContext.java`: https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/contraptions/behaviour/MovementContext.java
