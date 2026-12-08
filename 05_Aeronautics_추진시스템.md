@@ -361,3 +361,95 @@ Sable 2.0.6:
 - Simulated `SwivelBearingBlockEntity.java`: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/900122e/simulated/common/src/main/java/dev/simulated_team/simulated/content/blocks/swivel_bearing/SwivelBearingBlockEntity.java
 - Simulated 한국어 번역: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/900122e/simulated/common/src/main/resources/assets/simulated/lang/ko_kr.json
 - Aeronautics 한국어 번역: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/900122e/aeronautics/common/src/main/resources/assets/aeronautics/lang/ko_kr.json
+
+
+## 2026-12-08 후속 조사: 자이로 프로펠러 베어링의 방향 제어와 한계
+
+**대상 코드:** Aeronautics/Simulated 기준점 `900122e` (프로펠러 베어링 구현 및 한국어 언어 파일), 보조 수학 함수는 `1080f2a98658bd4444586c5b8fd2d7776eadb4ab`. 사용자 기준 게임 버전 1.21.1. 실제 게임 조작/물리 실험은 수행하지 않았고 코드와 Ponder 장면을 대조했다.
+
+### 1. 자이로 장치는 프로펠러 베어링의 추진 기반을 상속한다
+`GyroscopicPropellerBearingBlockEntity`는 `PropellerBearingBlockEntity`를 상속한다. 별도 추진력 계산기를 새로 구현한 것이 아니라, 부모 클래스의 회전 속도·날개 수·추력·기류·힘 적용 기능을 그대로 이용하고, 추력 방향 제어 계층을 추가한다.
+
+따라서 자이로 장치를 일반 프로펠러 베어링과 비교할 때 핵심 차이는 '추진력의 기본 공식'이 아니라 '추력 방향을 물리 구조물 자세에 따라 자동 조절하는 기능'이다.
+
+### 2. 방향 목표는 물리 구조물의 중력 벡터에서 계산한다
+매 블록 엔티티 틱과 물리 틱에서 다음 정보를 사용한다.
+- 베어링 블록의 설치 방향을 `blockNormal`로 보관
+- 블록 위치를 SubLevel 밖 월드 위치로 투영해 해당 위치의 중력 벡터를 조회
+- 중력 벡터의 반대 방향을 계산
+- 물리 SubLevel의 현재 자세(`logicalPose().orientation()))를 이용해 목표 벡터를 SubLevel 로컬 좌표로 변환
+- 현재 기울기 벡터(`tiltVector`)를 목표 방향 쪽으로 이동
+
+즉 단순히 월드의 위쪽(+Y)만 고정해서 바라보는 방식이 아니다. 해당 위치에서 적용되는 중력과 물리 구조물의 회전을 고려한다.
+
+### 3. 기울기 범위는 설치 방향에서 최대 12도
+`SimMathUtils.clampIntoCone` 구현을 확인했다. 입력 벡터를 지정 축 주변 원뿔 안으로 제한하며, 원뿔 축과 결과 벡터 사이의 최대 각도를 인수로 받는다. 자이로 베어링은 `Math.toRadians(12)`를 전달한다.
+
+따라서 제어 방향은 베어링 설치 방향(`blockNormal`)에서 최대 12도 범위로 제한된다. 넓은 각도로 방향을 바꾸는 짐벌이나 조향 베어링이 아니다. 장치의 기본 방향 자체를 크게 변경하려면 설치 방향을 바꾸는 설계가 필요하다.
+
+### 4. 방향 변경은 순간 회전이 아니라 단계적으로 진행된다
+`setTilt`는 목표 벡터와 현재 벡터의 차이를 계산하고, 차이가 허용 변화량보다 크면 정규화한 차이 방향으로 최대 변화량만큼만 이동한다.
+- 일반 블록 틱 경로의 최대 변화량: `0.05`
+- 물리 틱 경로: `0.05 × physicsTimer`를 변화량 인수로 전달
+- `physicsTimer`는 블록 틱에서 0으로 초기화되고, 각 물리 틱에서 `timeStep × 20`씩 누적된다.
+
+여기서 0.05는 각도 0.05도나 고정된 초당 회전 속도가 아니라, 정규화 방향 벡터의 단계 변화량이다. 따라서 실제 반응 시간은 물리 틱 빈도, timeStep, 현재 속도, 조립/분해 상태에 영향을 받는다. 이를 단순히 '초당 몇 도'로 환산할 근거는 아직 없다.
+
+물리 틱에서는 현재 `tiltVector`를 임시 `PHYSICS_THRUST` 벡터로 복사해 별도로 보정한 뒤 힘 적용에 사용한다. 물리 틱에서 임시 벡터가 조정되는 것과 블록 엔티티 틱에서 저장된 `tiltVector`가 갱신되는 경로를 구분해야 한다.
+
+### 5. 회전 속도와 조립 상태가 방향 추종량에 영향을 준다
+`getLerpDistance()`의 코드:
+- 이동 Contraption이 없으면 기본 보간량 0
+- `abs(getSpeed()) < 1`이면 보간량에 현재 속도 절댓값을 곱함
+- 분해 감속 중이면 남은 감속 시간 비율을 추가로 곱함
+
+그 후 목표 방향을 설치 방향(`blockNormal`) 쪽으로 다시 보간한다. 코드상 다음과 같이 해석된다.
+- 구조물이 조립되지 않았으면 목표 방향은 설치 방향으로 돌아간다.
+- 회전 속도가 1보다 작으면 중력 방향 추종량이 속도에 따라 줄어든다.
+- 분해 감속 중에는 감속 진행에 따라 방향 추종량도 줄어든다.
+
+이는 자이로 장치가 구조물과 분리된 상태에서도 계속 중력 방향을 자유롭게 따라가는 장치가 아님을 보여준다.
+
+### 6. 레드스톤은 추진 정지가 아니라 기울기 복귀 명령
+`updateSignal()`은 베어링 위치에 인접한 레드스톤 신호가 있는지 `level.hasNeighborSignal(worldPosition)`로 확인한다.
+신호가 들어오면 `setTilt`에서 목표 방향을 `blockNormal`로 강제한다. 이후 단계 변화 제한을 거쳐 설치 방향으로 돌아간다.
+
+중요한 구분:
+- 레드스톤 신호가 프로펠러 회전 속도를 0으로 만드는 코드가 아니다.
+- 프로펠러 추진력을 끄는 별도 조건도 아니다.
+- 자이로 기울기만 설치 방향으로 복귀시키는 제어 입력이다.
+- 복귀도 `setTilt`의 단계 변화 제한을 거치므로 즉시 순간 복귀라고 단정하면 안 된다.
+
+한국어 Ponder 설명은 '레드스톤 신호를 주면 기울기가 0으로 재설정'된다고 표현하지만, 구현상 목표값을 기본 방향으로 지정하는 것이며 단계적으로 접근한다.
+
+### 7. 공식 Ponder 예시와 실제 코드의 연결
+한국어 Ponder 번역 및 장면 코드에서 다음 활용을 확인했다.
+- **헬리콥터 안정화:** 일반 프로펠러 베어링이 적합하지 않을 수 있는 상황에서 자이로 프로펠러 베어링으로 프로펠러가 수직 상태를 유지하도록 돕는 예시.
+- **거꾸로 설치한 베어링으로 상부가 무거운 구조물 안정화:** 아래 방향으로 설치한 자이로 프로펠러 베어링을 이용해 상단이 무거운 구조물을 안정화하는 장면.
+- **레드스톤 제어:** 원치 않는 방향 기울기를 기본 방향으로 되돌리는 예시.
+- **기압 영향:** 자이로 프로펠러 베어링도 기압의 영향을 받는다고 안내한다. 방향 안정화 기능이 공기 압력/추력 크기와 무관한 것은 아니다.
+
+Ponder는 공식 프로젝트의 사용 예시이지만, 장면 연출만으로 모든 구조물 형상과 물리 조건에서 같은 안정화 성능이 보장된다고 볼 수는 없다.
+
+### 8. 실용 설계 결론과 미확인 사항
+**코드 및 Ponder로 확인**
+- 자이로 장치는 일반 프로펠러 베어링의 추진 기반을 상속한다.
+- 중력 방향을 SubLevel 로컬 좌표로 변환해 추력 방향 목표를 구한다.
+- 설치 방향에서 최대 12도 범위로 기울기를 제한한다.
+- 회전 속도, 조립 상태, 분해 감속 상태가 추종량에 영향을 준다.
+- 레드스톤은 추진 정지가 아니라 기울기 기본 방향 복귀에 사용된다.
+- 공식 Ponder에는 헬리콥터 및 상부가 무거운 구조물 안정화 예시가 있다.
+
+**게임 내 실험 미확인**
+- 실제 환경에서 12도 한계에 도달하는 정확한 시간
+- 구조물 회전/진동 중 추종이 얼마나 안정적인지
+- 프로펠러 위치와 날개 수에 따른 안정화 성능 차이
+- 레드스톤 신호 인가/해제 후 실제 복귀 시간
+- 중력 방향이 기본 설치 축과 크게 어긋나는 상황에서 실제 게임 내 결과
+
+### 코드 및 공식 번역 근거
+- `GyroscopicPropellerBearingBlockEntity.java`: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/900122e/aeronautics/common/src/main/java/dev/eriksonn/aeronautics/content/blocks/propeller/bearing/gyroscopic_propeller_bearing/GyroscopicPropellerBearingBlockEntity.java
+- `GyroscopicPropellerBearingBlock.java`: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/900122e/aeronautics/common/src/main/java/dev/eriksonn/aeronautics/content/blocks/propeller/bearing/gyroscopic_propeller_bearing/GyroscopicPropellerBearingBlock.java
+- `SimMathUtils.java` (`clampIntoCone`): https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/1080f2a98658bd4444586c5b8fd2d7776eadb4ab/simulated/common/src/main/java/dev/simulated_team/simulated/util/SimMathUtils.java
+- `PropellerScenes.java`: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/1080f2a98658bd4444586c5b8fd2d7776eadb4ab/aeronautics/common/src/main/java/dev/eriksonn/aeronautics/content/ponder/scenes/PropellerScenes.java
+- 한국어 Ponder/블록 이름: https://github.com/Creators-of-Aeronautics/Simulated-Project/blob/900122e/aeronautics/common/src/main/resources/assets/aeronautics/lang/ko_kr.json
