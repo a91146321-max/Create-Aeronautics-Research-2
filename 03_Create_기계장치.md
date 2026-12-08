@@ -118,3 +118,66 @@
 - `AbstractContraptionEntity.java`: https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/contraptions/AbstractContraptionEntity.java
 - `MovementBehaviour.java`: https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/api/behaviour/movement/MovementBehaviour.java
 - `MovementContext.java`: https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/contraptions/behaviour/MovementContext.java
+
+
+## Create 6.0.10 주요 구조물 구동 장치 4종의 조립·이동 방식 비교
+
+**조사 기준:** Minecraft 1.21.1 / Create 6.0.10, 소스 커밋 `ac0c444d9828da3453ae8cc65338e8de063286fb`. 이 절은 Create의 일반 Contraption 구동 경로다. Aeronautics 물리 구조물의 구동 방식과 동일하다고 가정하지 않는다.
+
+### 공통 기반
+- 네 장치는 각자 전용 Contraption 클래스를 사용하지만, 구조물 수집의 공통 핵심은 `searchMovedStructure`와 `startMoving`이다.
+- 조립 성공 뒤 블록들을 원래 월드에서 제거하고, 구조물 정보를 엔티티에 넣어 이동시킨다. 장치마다 엔티티 종류와 위치/방향 갱신 방식이 다르다.
+- 이동 가능한 블록을 찾는 규칙은 공통 `Contraption.moveBlock`에서 처리하지만, 장치별로 초기 탐색 방향·고정 블록 판정·특수 부품 수집 규칙을 재정의한다.
+
+### 1. 기계 베어링 — 회전 구동
+- `BearingContraption.assemble`은 베어링이 바라보는 방향으로 한 칸 떨어진 위치에서 구조물 탐색을 시작한다. 베어링 자체 위치는 고정점(anchor)으로 취급한다.
+- `MechanicalBearingBlockEntity.assemble`은 구조물을 수집한 뒤 원래 블록을 제거하고 `ControlledContraptionEntity`를 생성한다. 엔티티의 회전축을 베어링 방향의 축으로 설정하고 베어링 옆을 회전 중심 위치로 지정한다.
+- 회전 각도는 베어링 BE가 동력/풍차 생성 속도에서 각속도를 계산해 매 틱 갱신하고, `applyRotation`으로 이동 엔티티의 각도를 반영한다.
+- 속도 방향이 반전되면 기존 Actor 동작을 중단시키는 경로가 있다. 회전 정지/분해 여부는 회전 모드, 속도, 구조물 상태에 따라 결정된다.
+- 풍차 베어링은 별도 풍차 규칙과 돛 최소 개수 검사를 가진다. 일반 기계 베어링의 모든 동작을 풍차 베어링에 그대로 일반화하면 안 된다.
+
+### 2. 기계 피스톤 — 직선 신축 구동
+- `PistonContraption`은 구조물 블록뿐 아니라 피스톤 연장 축/머리의 앞·뒤 구성을 먼저 수집한다. 연장 길이와 현재 연장 진행량을 별도 값으로 보존한다.
+- 전진/후진 방향에 따라 초기 탐색 방향이 달라진다. 후진 시에는 끈끈한 피스톤인지, 블록의 이동 반응이 어떤지 등 추가 제한을 적용한다.
+- `MechanicalPistonBlockEntity.assemble`은 이동 방향의 충돌을 검사하고, 현재 진행량이 확장 한계 안에 있는지 확인한 다음 구조물을 엔티티로 만든다.
+- 이동 속도는 회전 속도를 선형 이동량으로 변환한 값이며, 코드에서 한 틱 이동량을 대략 -0.49~+0.49 범위로 제한한 뒤 현재 오프셋과 확장 범위 안으로 다시 clamp한다. 방향별 부호 보정도 적용한다.
+- 따라서 피스톤은 무한히 밀어내는 장치가 아니다. 연장 범위, 현재 오프셋, 충돌, 수집 가능한 블록과 방향 제약에 따라 동작한다.
+
+### 3. 로프 도르래 — 수직 직선 구동
+- `PulleyBlockEntity`는 아래쪽으로 연결된 로프/도르래 자석을 따라가며 실제 로프 길이를 조사하고, 설정된 최대 로프 길이를 넘지 않도록 한다.
+- 현재 오프셋으로 구조물의 기준 위치와 `initialOffset`을 정하고 `PulleyContraption`을 조립한다. 이 Contraption은 현재 앵커 위치에서 일반 구조물 탐색을 수행하며, 초기 오프셋 구간의 같은 수직선상 블록을 고정 영역으로 취급한다.
+- 조립에 성공하면 로프를 제거하고 구조물을 엔티티로 만든다. 이동 방향은 동력 속도 부호에 따라 위/아래로 정해지고, 이동 중 위치는 초기 오프셋과 현재 오프셋의 차이로 계산한다.
+- 이동 경로에 이동 불가/파괴 불가 등 조건에 해당하는 블록이 나타나면 분해 후 재조립을 예약하는 처리도 있다. 아래쪽에 장애물이 있는 경우의 동작을 단순히 피스톤과 같다고 보면 안 된다.
+- 여러 도르래가 같은 구조물을 공유하는 미러링 경로도 있어, 한 구조물에 여러 지지/이동 지점을 구성하는 사례와 연결된다. 다만 실제 동기화 조건과 배치 제약은 추가 조사 대상이다.
+
+### 4. 갠트리 — 축/피니언 기반 직선 구동
+- `GantryCarriageBlockEntity`는 자신이 향하는 방향의 반대쪽에 갠트리 축 BlockEntity가 있는지 확인한다. 축 방향과 피니언 이동 속도로 실제 이동 방향을 정한다.
+- `GantryContraption`은 캐리지 위치에서 구조물을 탐색하고, 캐리지 방향을 고정 기준으로 사용한다. 조립 전 이동 방향의 충돌을 검사한다.
+- 생성된 `GantryContraptionEntity`는 매 틱 현재 위치에 대응하는 축을 다시 찾는다. 축이 없거나, 축이 정지/전원 차단 상태이거나, 이동 한계에서 새 캐리지를 조립할 수 없는 조건이면 정지 또는 분해한다.
+- 축의 피니언 이동 속도와 축 방향 벡터로 이동 벡터를 만들고, 엔티티의 이동량으로 적용한다. 즉 구조물 엔티티가 단독으로 임의 이동하는 것이 아니라 현재 연결된 갠트리 축의 상태를 계속 확인한다.
+- 시퀀서의 거리 제한이 있으면 이동 가능한 잔여량을 별도 제한한다.
+
+### 네 장치의 설계상 차이
+| 장치 | 구조물 운동 | 기준/구동 정보 | 대표 제한 |
+|---|---|---|---|
+| 기계 베어링 | 회전 | 회전축·각도·동력 속도 | 회전 모드, 충돌/정지, 구조물 수집 |
+| 기계 피스톤 | 직선 신축 | 피스톤 방향·연장 길이·오프셋 | 확장 범위, 최대 이동량, 충돌 |
+| 로프 도르래 | 수직 직선 | 로프 길이·초기 오프셋 | 최대 로프 길이, 수직 경로 장애물 |
+| 갠트리 | 축 방향 직선 | 갠트리 축·피니언 속도·방향 | 축 연결/전원 상태, 레일 끝, 충돌 |
+
+### 응용 시 주의점
+- 네 장치 모두 구조물을 이동시키지만, 하나의 장치가 다른 장치의 구동 규칙을 자동으로 대체하지는 않는다.
+- 움직이는 기계팔/크레인/기울어진 건축물 같은 응용은 '어떤 방향과 궤적으로 움직여야 하는가'를 먼저 정하고, 그 운동에 맞는 장치를 선택하는 것이 합리적이다. 이 문장은 설계 원칙이며, 특정 구조의 실제 성공을 보장하는 조립 레시피는 아니다.
+- 장치가 구조물을 조립할 수 있다는 사실만으로 그 구조물 내부 모든 Create 기능이 이동 중 정상 작동한다고 결론 내릴 수 없다. Actor, BlockEntity, 회전 동력, 레드스톤, 충돌을 각각 검증해야 한다.
+- Aeronautics Physics Assembler와 Sable 물리 구조물은 별도 경로이므로, 위 네 장치의 엔티티 기반 이동을 Aeronautics 물리 구조물의 물리 시뮬레이션과 혼동하지 않는다.
+
+### 관련 소스 (Create 6.0.10 고정 커밋)
+- `PistonContraption.java`: https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/contraptions/piston/PistonContraption.java
+- `MechanicalPistonBlockEntity.java`: https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/contraptions/piston/MechanicalPistonBlockEntity.java
+- `BearingContraption.java`: https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/contraptions/bearing/BearingContraption.java
+- `MechanicalBearingBlockEntity.java`: https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/contraptions/bearing/MechanicalBearingBlockEntity.java
+- `PulleyContraption.java`: https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/contraptions/pulley/PulleyContraption.java
+- `PulleyBlockEntity.java`: https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/contraptions/pulley/PulleyBlockEntity.java
+- `GantryContraption.java`: https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/contraptions/gantry/GantryContraption.java
+- `GantryCarriageBlockEntity.java`: https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/contraptions/gantry/GantryCarriageBlockEntity.java
+- `GantryContraptionEntity.java`: https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/contraptions/gantry/GantryContraptionEntity.java
