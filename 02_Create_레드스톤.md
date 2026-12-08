@@ -299,3 +299,91 @@ Simulated/Aeronautics:
 2. 구조물 하나를 이동시키며 신호가 거리 범위에 맞춰 끊기고 복구되는지 확인
 3. 송신기/수신기 중 어느 한쪽만 이동할 때, 또는 양쪽이 함께 이동할 때 갱신 차이 확인
 4. 링크가 활성화된 채 구조물이 이동한 후 다른 네트워크 이벤트(송신 강도 변화, 링크 추가/제거)가 발생하면 새 위치 기준으로 복구되는지 확인
+
+
+---
+
+## 2026-12-08 후속 조사: 움직이는 SubLevel 사이 레드스톤 링크 갱신
+
+**기준:** Sable `mc1.21.1-2.0.6-neoforge`, Create `mc1.21.1-6.0.10` 커밋 `ac0c444d9828da3453ae8cc65338e8de063286fb`. 소스 코드 경로 분석이며 게임 내 실험 결과가 아닙니다.
+
+### 핵심 결론
+
+**링크 거리 계산은 SubLevel의 현재 논리 위치를 반영하지만, SubLevel이 이동한다는 사실만으로 Create 레드스톤 링크 네트워크가 매번 재계산되지는 않는 것으로 확인됩니다.** 따라서 두 배가 움직이는 동안 링크 범위에 들어오거나 벗어나는 순간 신호가 자동으로 갱신된다고 보장할 수 없습니다.
+
+Sable의 `RedstoneLinkNetworkHandlerMixin` 클래스 주석에 명시적으로 `TODO: Handle movement when signals are active`가 있습니다. 이는 활성 신호가 있는 동안의 구조물 이동 처리가 미완성 과제로 남아 있음을 보여주는 직접적인 근거입니다.
+
+### 1. Create 네트워크 갱신을 일으키는 이벤트
+
+Create `RedstoneLinkNetworkHandler`:
+- `addToNetwork(world, actor)`: 네트워크에 추가한 뒤 `updateNetworkOf` 호출
+- `removeFromNetwork(world, actor)`: 네트워크에서 제거하고, 남은 항목이 있으면 `updateNetworkOf` 호출
+- `updateNetworkOf(world, actor)`: 동일 주파수 집합을 순회하며 거리 안의 송신 강도 최댓값을 계산하고 수신 링크에 적용
+
+Create `LinkBehaviour`:
+- `notifySignalChange()`는 `updateNetworkOf(getWorld(), this)`를 직접 호출합니다.
+- `initialize()`에서 링크를 네트워크에 등록합니다.
+- `unload()`에서 링크를 네트워크에서 제거합니다.
+- `setFrequency()`에서 주파수가 바뀌면 기존 네트워크에서 제거하고 새 네트워크에 추가합니다.
+- `setReceivedStrength()`는 `newPosition`이 false면 신호 콜백을 실행하지 않고 반환합니다.
+
+Create `RedstoneLinkBlockEntity`:
+- 송신기 `transmit(int strength)`는 transmittedSignal을 변경하고 LinkBehaviour가 존재하면 `notifySignalChange()`를 호출합니다.
+- 수신기 틱은 POWERED 상태 및 주변 업데이트를 처리하지만, 매 틱 네트워크 범위 계산을 새로 요청하지는 않습니다.
+- 따라서 일반 송신 강도 변화, 링크 추가/제거/주파수 변경은 갱신 경로가 있지만, SubLevel pose 변화만을 감지해 네트워크를 갱신하는 호출은 이 경로에서 확인되지 않았습니다.
+
+### 2. Sable이 교체하는 거리 계산
+
+파일: `RedstoneLinkNetworkHandlerMixin.java`
+
+- Mixin은 Create `updateNetworkOf` 내부의 `withinRange(from, to)` 호출을 가로챕니다.
+- 각 링크의 블록 좌표 중심을 Vector3d로 변환합니다.
+- Sable helper로 각 링크가 속한 SubLevel을 찾습니다.
+- SubLevel에 속한 링크라면 해당 SubLevel의 `logicalPose()`로 위치를 월드 좌표로 변환합니다.
+- 변환된 두 위치의 제곱 거리를 `linkRange * linkRange`와 비교합니다.
+
+따라서 **네트워크 갱신이 실제로 호출되는 시점에는 현재 logicalPose가 거리 계산에 반영됩니다.** 하지만 위치 변동이 네트워크 갱신 호출을 자동 발생시키는 것은 아닙니다.
+
+### 3. SubLevel pose 업데이트와 네트워크 갱신의 구분
+
+Sable `SubLevel`은 부모 Level을 공유하며 현재 논리 자세 `pose`와 이전 틱 자세 `lastPose`를 보유합니다. `ServerSubLevel.tick()`은 부모 틱을 수행하고 경계 상자를 갱신하지만, 확인한 해당 메서드에는 Create 레드스톤 링크 네트워크 갱신 호출이 없습니다.
+
+이 사실만으로 Sable 전체 코드 어디에도 갱신 호출이 없다고 단정할 수는 없지만, Mixin의 TODO와 Create의 실제 갱신 API 호출 구조를 함께 보면 활성 링크 이동 처리는 현재 미완성으로 보는 것이 타당합니다.
+
+### 4. 설계상 안전한 사용법
+
+- 두 배가 정지해 있을 때 같은 주파수 링크를 연결하는 용도는 코드상 지원됩니다.
+- 두 배가 이동하며 서로의 거리 범위를 넘나드는 용도는 자동 실시간 갱신을 전제로 설계하지 않는 것이 안전합니다.
+- 이동 중에도 신호가 유지되어야 하는 제어 시스템이라면 링크 거리 조건에 의존하지 않는 설계가 필요합니다.
+- 송신 신호 변경이나 링크 재등록으로 네트워크가 다시 계산될 때는 새 논리 위치가 사용될 수 있습니다. 다만 이동 중 이 이벤트가 발생했을 때의 모든 동작은 게임 테스트 전까지 확정하지 않습니다.
+
+### 5. 검증 상태
+
+**코드로 확인**
+- Sable Mixin이 Create의 링크 거리 판정을 대체합니다.
+- 현재 SubLevel logicalPose를 월드 위치로 투영합니다.
+- Create 네트워크 갱신은 링크 등록/해제, 주파수 변경, 송신 강도 변경 등의 이벤트에서 호출됩니다.
+- Mixin에 이동 중 활성 신호 처리를 위한 TODO가 있습니다.
+
+**아직 게임에서 확인하지 않음**
+- 두 물리 배가 정지해 있을 때 실제 신호가 전달되는지
+- 이동 중 범위를 벗어난 신호가 언제 끊기는지
+- 이동 후 송신 강도 변화로 갱신했을 때 신호가 새 거리 기준으로 복구/차단되는지
+- 두 배가 함께 움직일 때 상대 거리가 일정하면 신호가 유지되는지
+
+### 코드 근거
+
+Sable 2.0.6:
+- https://github.com/ryanhcode/sable/blob/mc1.21.1-2.0.6-neoforge/neoforge/src/main/java/dev/ryanhcode/sable/neoforge/mixin/compatibility/create/redstone_links/RedstoneLinkNetworkHandlerMixin.java
+- https://github.com/ryanhcode/sable/blob/mc1.21.1-2.0.6-neoforge/common/src/main/java/dev/ryanhcode/sable/sublevel/ServerSubLevel.java
+- https://github.com/ryanhcode/sable/blob/mc1.21.1-2.0.6-neoforge/common/src/main/java/dev/ryanhcode/sable/sublevel/SubLevel.java
+
+Create 6.0.10:
+- https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/redstone/link/RedstoneLinkNetworkHandler.java
+- https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/redstone/link/LinkBehaviour.java
+- https://github.com/Creators-of-Create/Create/blob/ac0c444d9828da3453ae8cc65338e8de063286fb/src/main/java/com/simibubi/create/content/redstone/link/RedstoneLinkBlockEntity.java
+
+### 다음 확인 항목
+1. Sable 2.0.6 전체 소스에서 SubLevel 이동 후 Create 네트워크를 강제로 갱신하는 별도 이벤트가 있는지 더 검색
+2. 송신 신호 변화 시 이동한 구조물의 새 위치 기준으로 범위가 즉시 재계산되는지 호출 경로 검증
+3. 실제 게임 테스트 절차를 구성해 정지/이동/범위 이탈/재진입을 분리 검증
